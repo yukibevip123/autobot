@@ -17,6 +17,12 @@ services:
         value: "74"
       - key: MIN_WATCH_PCT
         value: "68"
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        value: https://api.vilao.ai/v1
+      - key: AI_MODEL
+        value: vgpt/gpt-5.6-terra
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
