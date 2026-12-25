@@ -23,6 +23,9 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
+AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.vilao.ai/v1").strip().rstrip("/")
+AI_MODEL = os.getenv("AI_MODEL", "vgpt/gpt-5.6-terra").strip()
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -187,6 +190,84 @@ def score_signal(sig: dict, now_vn: datetime) -> tuple[float, str, list[str]]:
     return score, "HEURISTIC", reasons
 
 
+SYSTEM_PROMPT_TA = (
+    "Bạn là chuyên gia phân tích kỹ thuật XAUUSD (scalping M2/M3) cho hệ thống AUTOBOT PRIME. "
+    "Nhiệm vụ duy nhất: ước tính xác suất chạm TP1 trước khi chạm SL (win_pct từ 5 đến 95) "
+    "dựa trên dữ liệu tín hiệu TradingView.\n"
+    "Bối cảnh thực tế từ backtest AUTOBOT PRIME:\n"
+    "- Mức nền TP1: khoảng 72%–75% khi thuận xu hướng M15/H1.\n"
+    "- Khung 13:30–16:00 VN từng có tỷ lệ SL cao (~35%), nên thận trọng hơn.\n"
+    "- Khung 20:00–00:00 VN và 02:00–05:00 VN có thanh khoản & tỷ lệ thắng tốt hơn.\n"
+    "- ADX >= 25 và +DI/-DI cùng hướng lệnh giúp tăng xác suất; ADX < 18 là vùng đi ngang nhiễu.\n"
+    "- Ngược xu hướng M15 hoặc H1 làm giảm mạnh xác suất thắng.\n"
+    "- vol_ratio >= 1.2 ủng hộ breakout thật; vol_ratio < 0.8 dễ fakeout.\n"
+    "- Không thổi phồng % thắng (tránh cho 90–95% nếu thiếu đồng thuận đa khung).\n"
+    "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
+    '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu ngắn tiếng Việt nêu lý do chính"}'
+)
+
+
+def openai_compat_score(sig: dict, base_score: float, now_vn: datetime) -> Optional[tuple[float, str, str]]:
+    if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
+        return None
+    user_content = json.dumps(
+        {
+            "event": sig.get("event"),
+            "symbol": sig.get("symbol"),
+            "timeframe_min": sig.get("timeframe"),
+            "time_vn": now_vn.strftime("%Y-%m-%d %H:%M"),
+            "entry": sig.get("entry"),
+            "sl": sig.get("sl"),
+            "tp1": sig.get("tp1"),
+            "tp2": sig.get("tp2"),
+            "tp3": sig.get("tp3"),
+            "adx": sig.get("adx"),
+            "di_p": sig.get("di_p"),
+            "di_m": sig.get("di_m"),
+            "rsi": sig.get("rsi"),
+            "atr": sig.get("atr"),
+            "vol_ratio": sig.get("vol_ratio"),
+            "mtf_15m": sig.get("mtf_15m"),
+            "mtf_60m": sig.get("mtf_60m"),
+            "baseline_heuristic_pct": base_score,
+        },
+        ensure_ascii=False,
+    )
+    try:
+        resp = requests.post(
+            f"{AI_BASE_URL}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {AI_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": AI_MODEL,
+                "temperature": 0.2,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT_TA},
+                    {"role": "user", "content": user_content},
+                ],
+            },
+            timeout=20,
+        )
+        if not resp.ok:
+            print(f"[AI API ERROR] {resp.status_code}: {resp.text[:200]}")
+            return None
+        content = resp.json()["choices"][0]["message"]["content"].strip()
+        if content.startswith("```"):
+            content = content.strip("`").replace("json\n", "", 1).strip()
+        parsed = json.loads(content)
+        win_pct = max(5.0, min(95.0, round(float(parsed["win_pct"]), 1)))
+        reason = str(parsed.get("reason", "")).strip()
+        decision = str(parsed.get("decision", "")).strip().upper()
+        if decision not in ("VÀO LỆNH", "CÂN NHẮC", "BỎ QUA"):
+            decision = "VÀO LỆNH" if win_pct >= MIN_ENTER_PCT else ("CÂN NHẮC" if win_pct >= MIN_WATCH_PCT else "BỎ QUA")
+        return win_pct, decision, reason
+    except Exception as exc:
+        print(f"[AI API EXCEPTION] {exc}")
+        return None
+
+
 def gemini_comment(sig: dict, score: float, decision: str, reasons: list[str]) -> str:
     if not GEMINI_API_KEY:
         return ""
@@ -257,17 +338,24 @@ def webhook(payload: SignalPayload):
         return {"ok": True, "event": "REV", "telegram_sent": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)}
 
     score, engine, reasons = score_signal(sig, now_vn)
-    if score >= MIN_ENTER_PCT:
-        decision = "VÀO LỆNH"
-        badge = "🟢"
-    elif score >= MIN_WATCH_PCT:
-        decision = "CÂN NHẮC"
-        badge = "🟡"
+    ai_res = openai_compat_score(sig, score, now_vn)
+    note = ""
+    if ai_res is not None:
+        ai_pct, ai_decision, ai_reason = ai_res
+        reasons.insert(0, f"AI ({AI_MODEL}): {ai_pct:.1f}% — {ai_reason}")
+        score = ai_pct
+        decision = ai_decision
+        engine = f"{engine}+AI"
     else:
-        decision = "BỎ QUA"
-        badge = "🔴"
+        if score >= MIN_ENTER_PCT:
+            decision = "VÀO LỆNH"
+        elif score >= MIN_WATCH_PCT:
+            decision = "CÂN NHẮC"
+        else:
+            decision = "BỎ QUA"
+        note = gemini_comment(sig, score, decision, reasons)
 
-    note = gemini_comment(sig, score, decision, reasons)
+    badge = "🟢" if decision == "VÀO LỆNH" else ("🟡" if decision == "CÂN NHẮC" else "🔴")
     sig.update({"score": score, "engine": engine, "decision": decision, "reasons": reasons})
     _append_jsonl(SIGNALS_FILE, sig)
 
