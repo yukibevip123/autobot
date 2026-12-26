@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -29,7 +30,7 @@ AI_MODEL = os.getenv("AI_MODEL", "vgpt/gpt-5.6-terra").strip()
 
 VN_TZ = timezone(timedelta(hours=7))
 
-app = FastAPI(title="AUTOBOT PRIME AI Webhook", version="1.0.0")
+app = FastAPI(title="AUTOBOT PRIME AI Webhook", version="1.1.0")
 
 
 class SignalPayload(BaseModel):
@@ -48,9 +49,18 @@ class SignalPayload(BaseModel):
     rsi: Optional[float] = None
     atr: Optional[float] = None
     vol_ratio: Optional[float] = None
-    mtf_15m: Optional[int] = None   # 1=up, -1=down, 0=sideway
+    mtf_15m: Optional[int] = None
     mtf_60m: Optional[int] = None
     ai_pine_pct: Optional[float] = None
+    real_close: Optional[float] = None
+    body_ratio: Optional[float] = None
+    upper_wick_ratio: Optional[float] = None
+    lower_wick_ratio: Optional[float] = None
+    atr_ratio: Optional[float] = None
+    ema_dist_atr: Optional[float] = None
+    dist_res_atr: Optional[float] = None
+    dist_sup_atr: Optional[float] = None
+    ema_slope: Optional[int] = None
     signal_id: Optional[str] = None
 
 
@@ -129,7 +139,58 @@ def _try_ml_score(sig: dict, hour_vn: float) -> Optional[float]:
         return None
 
 
-def score_signal(sig: dict, now_vn: datetime) -> tuple[float, str, list[str]]:
+_NEWS_CACHE: dict = {"ts": 0.0, "events": []}
+NEWS_WINDOW_MIN = 45
+NEWS_CACHE_TTL_SEC = 900
+
+
+def check_usd_high_impact_news(now_utc: datetime) -> dict:
+    now_ts = time.time()
+    events = _NEWS_CACHE["events"]
+    if now_ts - _NEWS_CACHE["ts"] > NEWS_CACHE_TTL_SEC:
+        try:
+            resp = requests.get(
+                "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=6,
+            )
+            if resp.ok:
+                raw = resp.json()
+                parsed_events = []
+                for ev in raw:
+                    if str(ev.get("country", "")).upper() != "USD":
+                        continue
+                    if str(ev.get("impact", "")).lower() != "high":
+                        continue
+                    date_str = ev.get("date")
+                    if not date_str:
+                        continue
+                    try:
+                        ev_dt = datetime.fromisoformat(str(date_str).replace("Z", "+00:00")).astimezone(timezone.utc)
+                        parsed_events.append({"title": str(ev.get("title", "USD High News")), "dt": ev_dt})
+                    except Exception:
+                        continue
+                events = parsed_events
+                _NEWS_CACHE["events"] = events
+                _NEWS_CACHE["ts"] = now_ts
+        except Exception as exc:
+            print(f"[NEWS CHECK WARN] {exc}")
+            _NEWS_CACHE["ts"] = now_ts
+
+    nearest = None
+    nearest_abs = 10**9
+    for ev in events:
+        diff_min = (ev["dt"] - now_utc).total_seconds() / 60.0
+        if abs(diff_min) < nearest_abs:
+            nearest_abs = abs(diff_min)
+            nearest = {"title": ev["title"], "minutes_away": round(diff_min)}
+
+    if nearest and abs(nearest["minutes_away"]) <= NEWS_WINDOW_MIN:
+        return {"in_window": True, "title": nearest["title"], "minutes_away": nearest["minutes_away"]}
+    return {"in_window": False, "title": nearest["title"] if nearest else None, "minutes_away": nearest["minutes_away"] if nearest else None}
+
+
+def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) -> tuple[float, str, list[str]]:
     hour_vn = now_vn.hour + now_vn.minute / 60.0
     reasons: list[str] = []
 
@@ -186,12 +247,60 @@ def score_signal(sig: dict, now_vn: datetime) -> tuple[float, str, list[str]]:
             score -= 2.5
             reasons.append(f"Volume yếu ({vr:.2f}x) -2.5%")
 
+    if sig.get("event") == "BUY":
+        uw = sig.get("upper_wick_ratio")
+        if uw is not None and uw >= 0.45:
+            score -= 4.0
+            reasons.append(f"Nến thật rút râu trên mạnh ({uw*100:.0f}%) -4%")
+        dr = sig.get("dist_res_atr")
+        if dr is not None and dr <= 0.35:
+            score -= 3.5
+            reasons.append(f"MUA sát đỉnh gần nhất ({dr:.2f} ATR) -3.5%")
+        ed = sig.get("ema_dist_atr")
+        if ed is not None and ed >= 2.8:
+            score -= 3.0
+            reasons.append(f"Giá thật giãn xa EMA chậm (+{ed:.1f} ATR) -3%")
+        if sig.get("ema_slope") == 1:
+            score += 1.5
+            reasons.append("EMA chậm dốc lên +1.5%")
+    elif sig.get("event") == "SELL":
+        lw = sig.get("lower_wick_ratio")
+        if lw is not None and lw >= 0.45:
+            score -= 4.0
+            reasons.append(f"Nến thật rút râu dưới mạnh ({lw*100:.0f}%) -4%")
+        ds = sig.get("dist_sup_atr")
+        if ds is not None and ds <= 0.35:
+            score -= 3.5
+            reasons.append(f"BÁN sát đáy gần nhất ({ds:.2f} ATR) -3.5%")
+        ed = sig.get("ema_dist_atr")
+        if ed is not None and ed <= -2.8:
+            score -= 3.0
+            reasons.append(f"Giá thật giãn xa dưới EMA chậm ({ed:.1f} ATR) -3%")
+        if sig.get("ema_slope") == -1:
+            score += 1.5
+            reasons.append("EMA chậm dốc xuống +1.5%")
+
+    ar = sig.get("atr_ratio")
+    if ar is not None:
+        if ar < 0.65:
+            score -= 3.0
+            reasons.append(f"Biến động quá yếu (ATR {ar:.2f}x TB) -3%")
+        elif ar > 2.2:
+            score -= 3.5
+            reasons.append(f"Biến động giật mạnh (ATR {ar:.2f}x TB) -3.5%")
+
+    if news_info and news_info.get("in_window"):
+        mins = news_info["minutes_away"]
+        when_txt = f"sau {mins} phút" if mins >= 0 else f"đã ra {abs(mins)} phút trước"
+        score -= 10.0
+        reasons.append(f"Tin đỏ USD: {news_info['title']} ({when_txt}) -10%")
+
     score = max(5.0, min(95.0, round(score, 1)))
     return score, "HEURISTIC", reasons
 
 
 SYSTEM_PROMPT_TA = (
-    "Bạn là chuyên gia phân tích kỹ thuật XAUUSD (scalping M2/M3) cho hệ thống AUTOBOT PRIME. "
+    "Bạn là chuyên gia phân tích kỹ thuật XAUUSD (scalping M2/M3, tín hiệu trên Heikin Ashi) cho hệ thống AUTOBOT PRIME. "
     "Nhiệm vụ duy nhất: ước tính xác suất chạm TP1 trước khi chạm SL (win_pct từ 5 đến 95) "
     "dựa trên dữ liệu tín hiệu TradingView.\n"
     "Bối cảnh thực tế từ backtest AUTOBOT PRIME:\n"
@@ -201,13 +310,19 @@ SYSTEM_PROMPT_TA = (
     "- ADX >= 25 và +DI/-DI cùng hướng lệnh giúp tăng xác suất; ADX < 18 là vùng đi ngang nhiễu.\n"
     "- Ngược xu hướng M15 hoặc H1 làm giảm mạnh xác suất thắng.\n"
     "- vol_ratio >= 1.2 ủng hộ breakout thật; vol_ratio < 0.8 dễ fakeout.\n"
+    "- Dữ liệu NẾN THẬT (bổ sung để khắc phục độ trễ Heikin Ashi):\n"
+    "  * BUY mà upper_wick_ratio >= 0.45 hoặc dist_res_atr <= 0.35 → rủi ro fakeout/chạm cản cao.\n"
+    "  * SELL mà lower_wick_ratio >= 0.45 hoặc dist_sup_atr <= 0.35 → rủi ro bật đáy cao.\n"
+    "  * |ema_dist_atr| >= 2.8 → giá đã chạy xa trung bình, dễ bị kéo ngược.\n"
+    "  * atr_ratio < 0.65 (thị trường chết) hoặc > 2.2 (giật bão) → hạ điểm.\n"
+    "- TIN ĐỎ USD: nếu usd_high_news.in_window = true (trong ±45 phút có CPI/NFP/FOMC/PPI...) → giảm mạnh win_pct và ưu tiên BỎ QUA/CÂN NHẮC.\n"
     "- Không thổi phồng % thắng (tránh cho 90–95% nếu thiếu đồng thuận đa khung).\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
     '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu ngắn tiếng Việt nêu lý do chính"}'
 )
 
 
-def openai_compat_score(sig: dict, base_score: float, now_vn: datetime) -> Optional[tuple[float, str, str]]:
+def openai_compat_score(sig: dict, base_score: float, now_vn: datetime, news_info: Optional[dict] = None) -> Optional[tuple[float, str, str]]:
     if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
         return None
     user_content = json.dumps(
@@ -217,6 +332,7 @@ def openai_compat_score(sig: dict, base_score: float, now_vn: datetime) -> Optio
             "timeframe_min": sig.get("timeframe"),
             "time_vn": now_vn.strftime("%Y-%m-%d %H:%M"),
             "entry": sig.get("entry"),
+            "real_close": sig.get("real_close"),
             "sl": sig.get("sl"),
             "tp1": sig.get("tp1"),
             "tp2": sig.get("tp2"),
@@ -226,9 +342,18 @@ def openai_compat_score(sig: dict, base_score: float, now_vn: datetime) -> Optio
             "di_m": sig.get("di_m"),
             "rsi": sig.get("rsi"),
             "atr": sig.get("atr"),
+            "atr_ratio": sig.get("atr_ratio"),
             "vol_ratio": sig.get("vol_ratio"),
+            "body_ratio": sig.get("body_ratio"),
+            "upper_wick_ratio": sig.get("upper_wick_ratio"),
+            "lower_wick_ratio": sig.get("lower_wick_ratio"),
+            "ema_dist_atr": sig.get("ema_dist_atr"),
+            "dist_res_atr": sig.get("dist_res_atr"),
+            "dist_sup_atr": sig.get("dist_sup_atr"),
+            "ema_slope": sig.get("ema_slope"),
             "mtf_15m": sig.get("mtf_15m"),
             "mtf_60m": sig.get("mtf_60m"),
+            "usd_high_news": news_info,
             "baseline_heuristic_pct": base_score,
         },
         ensure_ascii=False,
@@ -337,8 +462,10 @@ def webhook(payload: SignalPayload):
         send_telegram(msg)
         return {"ok": True, "event": "REV", "telegram_sent": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)}
 
-    score, engine, reasons = score_signal(sig, now_vn)
-    ai_res = openai_compat_score(sig, score, now_vn)
+    now_utc = datetime.now(timezone.utc)
+    news_info = check_usd_high_impact_news(now_utc)
+    score, engine, reasons = score_signal(sig, now_vn, news_info)
+    ai_res = openai_compat_score(sig, score, now_vn, news_info)
     note = ""
     if ai_res is not None:
         ai_pct, ai_decision, ai_reason = ai_res
@@ -356,7 +483,7 @@ def webhook(payload: SignalPayload):
         note = gemini_comment(sig, score, decision, reasons)
 
     badge = "🟢" if decision == "VÀO LỆNH" else ("🟡" if decision == "CÂN NHẮC" else "🔴")
-    sig.update({"score": score, "engine": engine, "decision": decision, "reasons": reasons})
+    sig.update({"score": score, "engine": engine, "decision": decision, "reasons": reasons, "usd_news": news_info})
     _append_jsonl(SIGNALS_FILE, sig)
 
     lines = [
@@ -364,10 +491,12 @@ def webhook(payload: SignalPayload):
         f"Entry: <code>{sig['entry']}</code> | SL: <code>{sig.get('sl')}</code>",
         f"TP1: <code>{sig.get('tp1')}</code> | TP2: <code>{sig.get('tp2')}</code> | TP3: <code>{sig.get('tp3')}</code>",
         f"Giờ VN: {sig['ts_vn']} | Engine: {engine} | ID: <code>{sig['signal_id']}</code>",
-        "",
-        "<b>Lý do:</b>",
-        *[f"• {r}" for r in reasons],
     ]
+    if news_info and news_info.get("in_window"):
+        mins = news_info["minutes_away"]
+        when_txt = f"sau {mins}p" if mins >= 0 else f"đã ra {abs(mins)}p trước"
+        lines.append(f"⚠️ <b>Tin đỏ USD:</b> {news_info['title']} ({when_txt})")
+    lines.extend(["", "<b>Lý do:</b>", *[f"• {r}" for r in reasons]])
     if note:
         lines.extend(["", f"<b>AI nhận định:</b> {note}"])
 
