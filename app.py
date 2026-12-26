@@ -1,15 +1,18 @@
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import time
-from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).parent / ".env")
@@ -18,8 +21,12 @@ DATA_DIR = Path(__file__).parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
 SIGNALS_FILE = DATA_DIR / "signals.jsonl"
 OUTCOMES_FILE = DATA_DIR / "outcomes.jsonl"
+KEYS_FILE = DATA_DIR / "keys.json"
 
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
+ADMIN_KEY = os.getenv("ADMIN_KEY", WEBHOOK_SECRET or "admin-autobot-2026").strip()
+SESSION_SECRET = os.getenv("SESSION_SECRET", ADMIN_KEY).strip()
+SESSION_COOKIE = "autobot_session"
 MIN_ENTER_PCT = float(os.getenv("MIN_ENTER_PCT", "74"))
 MIN_WATCH_PCT = float(os.getenv("MIN_WATCH_PCT", "68"))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -70,6 +77,83 @@ class OutcomePayload(BaseModel):
     secret: Optional[str] = None
     signal_id: str
     hit_tp1: bool
+
+
+class LoginPayload(BaseModel):
+    key: str
+
+
+class CreateKeyPayload(BaseModel):
+    note: str = ""
+    days: int = 30
+    custom_key: Optional[str] = None
+
+
+class UpdateKeyPayload(BaseModel):
+    key: str
+    action: str
+
+
+def _load_keys() -> dict:
+    if not KEYS_FILE.exists():
+        return {}
+    try:
+        return json.loads(KEYS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_keys(data: dict) -> None:
+    KEYS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _sign_token(raw_key: str) -> str:
+    sig = hmac.new(SESSION_SECRET.encode("utf-8"), raw_key.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    return f"{raw_key}|{sig}"
+
+
+def _verify_token(token: Optional[str]) -> Optional[str]:
+    if not token or "|" not in token:
+        return None
+    raw_key, sig = token.rsplit("|", 1)
+    expected = hmac.new(SESSION_SECRET.encode("utf-8"), raw_key.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    if hmac.compare_digest(sig, expected):
+        return raw_key
+    return None
+
+
+def _check_license_key(raw_key: str) -> tuple[bool, bool, str, Optional[str]]:
+    k = (raw_key or "").strip()
+    if not k:
+        return False, False, "Vui lòng nhập key.", None
+    if ADMIN_KEY and hmac.compare_digest(k, ADMIN_KEY):
+        return True, True, "OK (Admin)", None
+    keys = _load_keys()
+    info = keys.get(k)
+    if not info:
+        return False, False, "Key không tồn tại.", None
+    if info.get("disabled"):
+        return False, False, "Key đã bị khóa.", info.get("expires_at")
+    exp_iso = info.get("expires_at")
+    if exp_iso:
+        try:
+            exp_dt = datetime.fromisoformat(exp_iso)
+            if datetime.now(VN_TZ) > exp_dt:
+                return False, False, "Key đã hết hạn.", exp_iso
+        except Exception:
+            pass
+    return True, False, "OK", exp_iso
+
+
+def _get_session(request: Request) -> tuple[bool, bool, str, Optional[str]]:
+    token = request.cookies.get(SESSION_COOKIE)
+    raw_key = _verify_token(token)
+    if not raw_key:
+        return False, False, "", None
+    ok, is_admin, _, exp_iso = _check_license_key(raw_key)
+    if not ok:
+        return False, False, "", None
+    return True, is_admin, raw_key, exp_iso
 
 
 def _check_secret(secret: Optional[str]) -> None:
@@ -561,16 +645,120 @@ def webhook(payload: SignalPayload):
 
 
 @app.post("/outcome")
-def log_outcome(payload: OutcomePayload):
-    _check_secret(payload.secret)
+def log_outcome(payload: OutcomePayload, request: Request):
+    ok_sess, is_admin, _, _ = _get_session(request)
+    if not is_admin:
+        _check_secret(payload.secret)
     row = payload.model_dump(exclude={"secret"})
     row["ts_vn"] = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S")
     _append_jsonl(OUTCOMES_FILE, row)
     return {"ok": True, "total_outcomes": len(_load_jsonl(OUTCOMES_FILE))}
 
 
+@app.post("/api/auth/login")
+def api_login(payload: LoginPayload, response: Response):
+    ok, is_admin, msg, exp_iso = _check_license_key(payload.key)
+    if not ok:
+        raise HTTPException(status_code=401, detail=msg)
+    token = _sign_token(payload.key.strip())
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=30 * 86400,
+    )
+    return {"ok": True, "is_admin": is_admin, "expires_at": exp_iso}
+
+
+@app.post("/api/auth/logout")
+def api_logout(response: Response):
+    response.delete_cookie(SESSION_COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/admin/keys")
+def api_list_keys(request: Request):
+    ok, is_admin, _, _ = _get_session(request)
+    if not (ok and is_admin):
+        raise HTTPException(status_code=403, detail="Admin only")
+    now = datetime.now(VN_TZ)
+    items = []
+    for k, info in _load_keys().items():
+        exp_iso = info.get("expires_at")
+        expired = False
+        if exp_iso:
+            try:
+                expired = now > datetime.fromisoformat(exp_iso)
+            except Exception:
+                pass
+        items.append({
+            "key": k,
+            "note": info.get("note", ""),
+            "created_at": info.get("created_at", ""),
+            "expires_at": exp_iso,
+            "disabled": bool(info.get("disabled", False)),
+            "expired": expired,
+        })
+    items.sort(key=lambda x: x["created_at"], reverse=True)
+    return {"ok": True, "keys": items}
+
+
+@app.post("/api/admin/keys")
+def api_create_key(payload: CreateKeyPayload, request: Request):
+    ok, is_admin, _, _ = _get_session(request)
+    if not (ok and is_admin):
+        raise HTTPException(status_code=403, detail="Admin only")
+    keys = _load_keys()
+    new_key = (payload.custom_key or "").strip() or ("ABP-" + secrets.token_hex(4).upper())
+    if new_key in keys or (ADMIN_KEY and new_key == ADMIN_KEY):
+        raise HTTPException(status_code=400, detail="Key đã tồn tại")
+    now = datetime.now(VN_TZ)
+    exp_iso = None if payload.days <= 0 else (now + timedelta(days=payload.days)).isoformat()
+    keys[new_key] = {
+        "note": payload.note.strip(),
+        "created_at": now.strftime("%Y-%m-%d %H:%M"),
+        "expires_at": exp_iso,
+        "days": payload.days,
+        "disabled": False,
+    }
+    _save_keys(keys)
+    return {"ok": True, "key": new_key, "expires_at": exp_iso}
+
+
+@app.post("/api/admin/keys/update")
+def api_update_key(payload: UpdateKeyPayload, request: Request):
+    ok, is_admin, _, _ = _get_session(request)
+    if not (ok and is_admin):
+        raise HTTPException(status_code=403, detail="Admin only")
+    keys = _load_keys()
+    if payload.key not in keys:
+        raise HTTPException(status_code=404, detail="Không tìm thấy key")
+    if payload.action == "delete":
+        del keys[payload.key]
+    elif payload.action == "toggle":
+        keys[payload.key]["disabled"] = not bool(keys[payload.key].get("disabled", False))
+    elif payload.action == "extend30":
+        now = datetime.now(VN_TZ)
+        cur_exp = keys[payload.key].get("expires_at")
+        base = now
+        if cur_exp:
+            try:
+                parsed = datetime.fromisoformat(cur_exp)
+                if parsed > now:
+                    base = parsed
+            except Exception:
+                pass
+        keys[payload.key]["expires_at"] = (base + timedelta(days=30)).isoformat()
+    _save_keys(keys)
+    return {"ok": True}
+
+
 @app.get("/api/signals")
-def api_signals():
+def api_signals(request: Request):
+    ok_sess, is_admin, _, exp_iso = _get_session(request)
+    if not ok_sess:
+        raise HTTPException(status_code=401, detail="Unauthorized")
     signals = _load_jsonl(SIGNALS_FILE)
     outcomes_list = _load_jsonl(OUTCOMES_FILE)
     outcomes = {o["signal_id"]: bool(o["hit_tp1"]) for o in outcomes_list if "signal_id" in o}
@@ -602,6 +790,8 @@ def api_signals():
     return {
         "ok": True,
         "model": AI_MODEL,
+        "is_admin": is_admin,
+        "expires_at": exp_iso,
         "stats": {
             "total": len(signals),
             "enter": cnt_enter,
@@ -676,11 +866,28 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="sub" id="subtitle">Đang tải dữ liệu...</div>
       </div>
     </div>
-    <div style="display:flex;gap:8px">
-      <button class="btn" onclick="setSecret()">🔑 Secret</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" id="adminBtn" style="display:none;border-color:#a855f766;color:#d8b4fe" onclick="toggleAdmin()">🔑 Quản lý Key</button>
       <button class="btn" onclick="loadData()">↻ Làm mới</button>
+      <button class="btn" onclick="logout()">Đăng xuất</button>
     </div>
   </header>
+
+  <div id="adminPanel" style="display:none;margin-bottom:16px" class="sig">
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
+      <b>🔑 Tạo &amp; Quản lý License Key</b>
+      <span class="sub">Ghi chú: key lưu trong <code>data/keys.json</code> (reset nếu Render restart free).</span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <input id="keyNote" placeholder="Ghi chú (vd: Anh Nam, khách Telegram)" style="flex:1;min-width:180px;background:#0b0f17;border:1px solid var(--line);color:var(--txt);padding:8px 10px;border-radius:8px"/>
+      <button class="btn" onclick="createKey(1)">+ 1 ngày</button>
+      <button class="btn" onclick="createKey(7)">+ 7 ngày</button>
+      <button class="btn" onclick="createKey(30)">+ 1 tháng</button>
+      <button class="btn" onclick="createKey(90)">+ 3 tháng</button>
+      <button class="btn" onclick="createKey(0)">+ Vĩnh viễn</button>
+    </div>
+    <div id="keyList" class="sub">Đang tải danh sách key...</div>
+  </div>
 
   <div id="newsBanner"></div>
   <div class="grid" id="kpis"></div>
@@ -749,32 +956,92 @@ function setFilter(f){
   document.querySelectorAll('#filterBtns .btn').forEach(b=>b.classList.toggle('active', b.dataset.f===f));
   render();
 }
-function getSecret(){return localStorage.getItem('autobot_secret')||'';}
-function setSecret(){
-  const v = prompt('Nhập WEBHOOK_SECRET để bật nút chấm TP1 / SL:', getSecret());
-  if(v !== null) localStorage.setItem('autobot_secret', v.trim());
+async function logout(){
+  await fetch('/api/auth/logout', {method:'POST'});
+  location.reload();
+}
+function toggleAdmin(){
+  const p = document.getElementById('adminPanel');
+  const show = p.style.display === 'none';
+  p.style.display = show ? 'block' : 'none';
+  if(show) loadKeys();
+}
+function copyKey(k){
+  if(navigator.clipboard) navigator.clipboard.writeText(k).then(()=>alert('Đã copy key: '+k)).catch(()=>prompt('Copy key:', k));
+  else prompt('Copy key:', k);
+}
+async function createKey(days){
+  const noteEl = document.getElementById('keyNote');
+  const note = (noteEl ? noteEl.value : '').trim();
+  const r = await fetch('/api/admin/keys',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({note, days})
+  });
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){alert(d.detail || 'Lỗi tạo key');return;}
+  if(noteEl) noteEl.value = '';
+  copyKey(d.key);
+  await loadKeys();
+}
+async function updateKey(key, action){
+  if(action==='delete' && !confirm('Xóa key '+key+'?')) return;
+  const r = await fetch('/api/admin/keys/update',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({key, action})
+  });
+  if(!r.ok){alert('Lỗi cập nhật key');return;}
+  await loadKeys();
+}
+async function loadKeys(){
+  const box = document.getElementById('keyList');
+  if(!box) return;
+  const r = await fetch('/api/admin/keys');
+  if(!r.ok){box.innerHTML='Không tải được danh sách key.';return;}
+  const d = await r.json();
+  const keys = d.keys || [];
+  if(!keys.length){box.innerHTML='<span class="sub">Chưa có key nào. Nhấn nút phía trên để tạo key mới.</span>';return;}
+  box.innerHTML = keys.map(k => {
+    const stBadge = k.disabled
+      ? '<span class="pill skip">ĐÃ KHÓA</span>'
+      : (k.expired ? '<span class="pill watch">HẾT HẠN</span>' : '<span class="pill enter">HOẠT ĐỘNG</span>');
+    const expTxt = k.expires_at ? new Date(k.expires_at).toLocaleString('vi-VN') : 'Vĩnh viễn';
+    return `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:6px">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <code style="color:var(--blue);font-weight:700">${esc(k.key)}</code>
+        ${stBadge}
+        <span class="sub">${esc(k.note||'Không ghi chú')} · HSD: ${esc(expTxt)}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn" onclick="copyKey('${esc(k.key)}')">📋 Copy</button>
+        <button class="btn" onclick="updateKey('${esc(k.key)}','extend30')">+30 ngày</button>
+        <button class="btn" onclick="updateKey('${esc(k.key)}','toggle')">${k.disabled?'Mở khóa':'Khóa'}</button>
+        <button class="btn btn-sl" onclick="updateKey('${esc(k.key)}','delete')">Xóa</button>
+      </div>
+    </div>`;
+  }).join('');
 }
 async function markOutcome(id, hitTp1){
-  let sec = getSecret();
-  if(!sec){
-    sec = (prompt('Nhập WEBHOOK_SECRET để lưu kết quả lệnh:')||'').trim();
-    if(!sec) return;
-    localStorage.setItem('autobot_secret', sec);
-  }
   const r = await fetch('/outcome',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({secret:sec, signal_id:id, hit_tp1:hitTp1})
+    body:JSON.stringify({signal_id:id, hit_tp1:hitTp1})
   });
-  if(!r.ok){alert('Lỗi ('+r.status+'): kiểm tra lại WEBHOOK_SECRET');return;}
+  if(!r.ok){alert('Lỗi ('+r.status+'): chỉ Admin mới được chấm kết quả');return;}
   await loadData();
 }
 function render(){
   if(!cachedData) return;
   const st = cachedData.stats;
   const nw = cachedData.news || {};
+  const expLabel = cachedData.is_admin
+    ? 'Admin'
+    : (cachedData.expires_at ? ('HSD: ' + new Date(cachedData.expires_at).toLocaleString('vi-VN') + ' VN') : 'Key vĩnh viễn');
   document.getElementById('subtitle').textContent =
-    `Model: ${cachedData.model} · Engine: ${st.ml_ready ? 'ML+AGENTS' : 'HEURISTIC+AGENTS'} · Live 24/7`;
+    `Model: ${cachedData.model} · Engine: ${st.ml_ready ? 'ML+AGENTS' : 'HEURISTIC+AGENTS'} · ${expLabel}`;
+  const ab = document.getElementById('adminBtn');
+  if(ab) ab.style.display = cachedData.is_admin ? '' : 'none';
   const nb = document.getElementById('newsBanner');
   if(nw.in_window){
     const w = nw.minutes_away>=0 ? `sau ${nw.minutes_away} phút` : `đã ra ${Math.abs(nw.minutes_away)} phút trước`;
@@ -842,10 +1109,10 @@ function render(){
     const hasAg = s.bull || s.bear || s.judge;
     const outBadge = s.outcome==='TP1'
       ? `<span class="pill enter">✅ ĐÃ CHỐT TP1</span>`
-      : (s.outcome==='SL' ? `<span class="pill skip">❌ DÍNH SL</span>` : `
+      : (s.outcome==='SL' ? `<span class="pill skip">❌ DÍNH SL</span>` : (cachedData.is_admin ? `
           <button class="btn btn-tp" onclick="markOutcome('${esc(s.signal_id)}',true)">✅ Chạm TP1</button>
           <button class="btn btn-sl" onclick="markOutcome('${esc(s.signal_id)}',false)">❌ Dính SL</button>
-        `);
+        ` : `<span class="sub">Đang theo dõi</span>`));
     return `
       <div class="sig">
         <div class="sig-top">
@@ -878,6 +1145,7 @@ function render(){
 async function loadData(){
   try{
     const r = await fetch('/api/signals');
+    if(r.status===401){location.reload();return;}
     cachedData = await r.json();
     document.getElementById('lastSync').textContent = 'Cập nhật lúc ' + new Date().toLocaleTimeString('vi-VN');
     render();
@@ -894,6 +1162,71 @@ setInterval(loadData, 15000);
 """
 
 
+LOGIN_HTML = """<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>AUTOBOT PRIME · Đăng nhập License Key</title>
+<style>
+  :root{--bg:#0b0f17;--card:#131a26;--line:#243044;--txt:#e6edf7;--muted:#8ea0bc;--blue:#38bdf8;--red:#ef4444}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:16px}
+  .box{width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px}
+  h1{font-size:20px;margin:0 0 6px}
+  p{font-size:13px;color:var(--muted);margin:0 0 18px}
+  input{width:100%;background:#0b0f17;border:1px solid var(--line);color:var(--txt);padding:11px 12px;border-radius:9px;font-size:14px;outline:none;margin-bottom:12px}
+  input:focus{border-color:var(--blue)}
+  button{width:100%;background:#0ea5e9;border:none;color:#fff;font-weight:700;padding:11px;border-radius:9px;font-size:14px;cursor:pointer}
+  button:hover{opacity:.92}
+  .err{color:#f87171;font-size:13px;margin-top:10px;min-height:18px}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>🔐 AUTOBOT PRIME</h1>
+  <p>Nhập License Key (1 ngày / 7 ngày / 1 tháng / 3 tháng / Vĩnh viễn) để truy cập Dashboard tín hiệu AI.</p>
+  <form onsubmit="doLogin(event)">
+    <input id="keyInput" type="password" placeholder="Nhập License Key..." autocomplete="off" required autofocus/>
+    <button type="submit" id="btnLogin">Đăng nhập</button>
+  </form>
+  <div class="err" id="errMsg"></div>
+</div>
+<script>
+async function doLogin(e){
+  e.preventDefault();
+  const btn = document.getElementById('btnLogin');
+  const err = document.getElementById('errMsg');
+  const key = document.getElementById('keyInput').value.trim();
+  err.textContent = '';
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/auth/login', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({key})
+    });
+    const d = await r.json().catch(()=>({}));
+    if(!r.ok){
+      err.textContent = d.detail || 'Key không hợp lệ.';
+      btn.disabled = false;
+      return;
+    }
+    location.reload();
+  }catch(ex){
+    err.textContent = 'Lỗi kết nối máy chủ.';
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
+"""
+
+
 @app.get("/", response_class=HTMLResponse)
-def dashboard():
+def dashboard(request: Request):
+    ok, _, _, _ = _get_session(request)
+    if not ok:
+        return LOGIN_HTML
     return DASHBOARD_HTML
