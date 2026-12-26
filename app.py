@@ -9,6 +9,7 @@ from typing import Optional
 import requests
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).parent / ".env")
@@ -566,3 +567,256 @@ def log_outcome(payload: OutcomePayload):
     row["ts_vn"] = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S")
     _append_jsonl(OUTCOMES_FILE, row)
     return {"ok": True, "total_outcomes": len(_load_jsonl(OUTCOMES_FILE))}
+
+
+@app.get("/api/signals")
+def api_signals():
+    signals = _load_jsonl(SIGNALS_FILE)
+    outcomes_list = _load_jsonl(OUTCOMES_FILE)
+    outcomes = {o["signal_id"]: bool(o["hit_tp1"]) for o in outcomes_list if "signal_id" in o}
+
+    enriched = []
+    cnt_enter = cnt_watch = cnt_skip = 0
+    wins = losses = 0
+    for s in reversed(signals[-200:]):
+        sid = s.get("signal_id", "")
+        dec = s.get("decision", "")
+        if dec == "VÀO LỆNH":
+            cnt_enter += 1
+        elif dec == "CÂN NHẮC":
+            cnt_watch += 1
+        elif dec == "BỎ QUA":
+            cnt_skip += 1
+        out = outcomes.get(sid)
+        if out is True:
+            wins += 1
+        elif out is False:
+            losses += 1
+        row = {k: v for k, v in s.items() if k != "secret"}
+        row["outcome"] = None if out is None else ("TP1" if out else "SL")
+        enriched.append(row)
+
+    total_out = wins + losses
+    winrate = round(wins * 100.0 / total_out, 1) if total_out > 0 else None
+    news_info = check_usd_high_impact_news(datetime.now(timezone.utc))
+    return {
+        "ok": True,
+        "model": AI_MODEL,
+        "stats": {
+            "total": len(signals),
+            "enter": cnt_enter,
+            "watch": cnt_watch,
+            "skip": cnt_skip,
+            "outcomes": total_out,
+            "wins": wins,
+            "losses": losses,
+            "winrate": winrate,
+            "ml_ready": total_out >= 40,
+        },
+        "news": news_info,
+        "signals": enriched,
+    }
+
+
+DASHBOARD_HTML = """<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>AUTOBOT PRIME · AI Multi-Agent Dashboard</title>
+<style>
+  :root{--bg:#0b0f17;--card:#131a26;--card2:#1a2333;--line:#243044;--txt:#e6edf7;--muted:#8ea0bc;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--blue:#38bdf8}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:16px}
+  .wrap{max-width:1080px;margin:0 auto}
+  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+  .title{display:flex;align-items:center;gap:10px}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green)}
+  h1{font-size:20px;margin:0}
+  .sub{font-size:12px;color:var(--muted)}
+  .btn{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px}
+  .btn:hover{border-color:var(--blue)}
+  .btn.active{background:#0ea5e922;border-color:var(--blue);color:var(--blue)}
+  .banner{background:#f59e0b1a;border:1px solid #f59e0b55;color:#fcd34d;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-size:13px}
+  .banner.danger{background:#ef444422;border-color:#ef444488;color:#fca5a5}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .kpi .lbl{font-size:12px;color:var(--muted);margin-bottom:4px}
+  .kpi .val{font-size:22px;font-weight:700}
+  .bar{height:6px;background:var(--card2);border-radius:99px;overflow:hidden;margin-top:6px}
+  .bar>div{height:100%;background:linear-gradient(90deg,var(--blue),var(--green))}
+  .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .sig{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
+  .sig-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+  .pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;padding:3px 9px;border-radius:99px}
+  .pill.enter{background:#22c55e22;color:#4ade80;border:1px solid #22c55e55}
+  .pill.watch{background:#f59e0b22;color:#fbbf24;border:1px solid #f59e0b55}
+  .pill.skip{background:#ef444422;color:#f87171;border:1px solid #ef444455}
+  .pill.side-buy{background:#38bdf822;color:#7dd3fc}
+  .pill.side-sell{background:#f43f5e22;color:#fda4af}
+  .score{font-size:20px;font-weight:800}
+  .levels{display:flex;flex-wrap:wrap;gap:14px;margin:10px 0;font-size:13px;color:var(--muted)}
+  .levels b{color:var(--txt);font-weight:600}
+  .agents{display:grid;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13px;line-height:1.45}
+  .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+  .btn-tp{border-color:#22c55e66;color:#4ade80}
+  .btn-sl{border-color:#ef444466;color:#f87171}
+  details{margin-top:8px;font-size:12px;color:var(--muted)}
+  summary{cursor:pointer;color:var(--blue)}
+  .empty{text-align:center;color:var(--muted);padding:36px 12px;background:var(--card);border:1px dashed var(--line);border-radius:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title">
+      <span class="dot"></span>
+      <div>
+        <h1>AUTOBOT PRIME · AI Multi-Agent</h1>
+        <div class="sub" id="subtitle">Đang tải dữ liệu...</div>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn" onclick="setSecret()">🔑 Secret</button>
+      <button class="btn" onclick="loadData()">↻ Làm mới</button>
+    </div>
+  </header>
+
+  <div id="newsBanner"></div>
+  <div class="grid" id="kpis"></div>
+
+  <div class="filters">
+    <div style="display:flex;gap:6px;flex-wrap:wrap" id="filterBtns">
+      <button class="btn active" data-f="ALL" onclick="setFilter('ALL')">Tất cả</button>
+      <button class="btn" data-f="VÀO LỆNH" onclick="setFilter('VÀO LỆNH')">🟢 VÀO LỆNH</button>
+      <button class="btn" data-f="CÂN NHẮC" onclick="setFilter('CÂN NHẮC')">🟡 CÂN NHẮC</button>
+      <button class="btn" data-f="BỎ QUA" onclick="setFilter('BỎ QUA')">🔴 BỎ QUA</button>
+    </div>
+    <div class="sub" id="lastSync">Tự cập nhật mỗi 15s</div>
+  </div>
+
+  <div id="list"></div>
+</div>
+
+<script>
+let curFilter = 'ALL';
+let cachedData = null;
+
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function setFilter(f){
+  curFilter = f;
+  document.querySelectorAll('#filterBtns .btn').forEach(b=>b.classList.toggle('active', b.dataset.f===f));
+  render();
+}
+function getSecret(){return localStorage.getItem('autobot_secret')||'';}
+function setSecret(){
+  const v = prompt('Nhập WEBHOOK_SECRET để bật nút chấm TP1 / SL:', getSecret());
+  if(v !== null) localStorage.setItem('autobot_secret', v.trim());
+}
+async function markOutcome(id, hitTp1){
+  let sec = getSecret();
+  if(!sec){
+    sec = (prompt('Nhập WEBHOOK_SECRET để lưu kết quả lệnh:')||'').trim();
+    if(!sec) return;
+    localStorage.setItem('autobot_secret', sec);
+  }
+  const r = await fetch('/outcome',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({secret:sec, signal_id:id, hit_tp1:hitTp1})
+  });
+  if(!r.ok){alert('Lỗi ('+r.status+'): kiểm tra lại WEBHOOK_SECRET');return;}
+  await loadData();
+}
+function render(){
+  if(!cachedData) return;
+  const st = cachedData.stats;
+  const nw = cachedData.news || {};
+  document.getElementById('subtitle').textContent =
+    `Model: ${cachedData.model} · Engine: ${st.ml_ready ? 'ML+AGENTS' : 'HEURISTIC+AGENTS'} · Live 24/7`;
+  const nb = document.getElementById('newsBanner');
+  if(nw.in_window){
+    const w = nw.minutes_away>=0 ? `sau ${nw.minutes_away} phút` : `đã ra ${Math.abs(nw.minutes_away)} phút trước`;
+    nb.innerHTML = `<div class="banner danger">⚠️ <b>Đang trong vùng TIN ĐỎ USD:</b> ${esc(nw.title)} (${w})</div>`;
+  } else if(nw.title){
+    const h = Math.abs(nw.minutes_away);
+    const w = nw.minutes_away>=0 ? `sau ${h}p` : `cách đây ${h}p`;
+    nb.innerHTML = `<div class="banner">📰 Tin đỏ USD gần nhất: <b>${esc(nw.title)}</b> (${w}) — Ngoài vùng ±45p.</div>`;
+  } else {
+    nb.innerHTML = '';
+  }
+  const pctML = Math.min(100, Math.round(st.outcomes * 100 / 40));
+  document.getElementById('kpis').innerHTML = `
+    <div class="kpi"><div class="lbl">Tổng tín hiệu</div><div class="val">${st.total}</div></div>
+    <div class="kpi"><div class="lbl">🟢 VÀO LỆNH</div><div class="val" style="color:var(--green)">${st.enter}</div></div>
+    <div class="kpi"><div class="lbl">🟡 CÂN NHẮC</div><div class="val" style="color:var(--amber)">${st.watch}</div></div>
+    <div class="kpi"><div class="lbl">🔴 BỎ QUA</div><div class="val" style="color:var(--red)">${st.skip}</div></div>
+    <div class="kpi"><div class="lbl">Winrate thực tế</div><div class="val" style="color:var(--blue)">${st.winrate===null?'—':st.winrate+'%'}</div><div class="sub">${st.wins} TP1 / ${st.losses} SL</div></div>
+    <div class="kpi"><div class="lbl">Tiến độ bật ML</div><div class="val">${st.outcomes}/40</div><div class="bar"><div style="width:${pctML}%"></div></div></div>
+  `;
+  const items = cachedData.signals.filter(s => curFilter==='ALL' || s.decision===curFilter);
+  const el = document.getElementById('list');
+  if(!items.length){
+    el.innerHTML = `<div class="empty">Chưa có tín hiệu nào khớp bộ lọc. Khi TradingView bắn lệnh về, tín hiệu sẽ tự hiện tại đây!</div>`;
+    return;
+  }
+  el.innerHTML = items.map(s => {
+    const dc = s.decision==='VÀO LỆNH'?'enter':(s.decision==='CÂN NHẮC'?'watch':'skip');
+    const sc = s.event==='BUY'?'side-buy':'side-sell';
+    const hasAg = s.bull || s.bear || s.judge;
+    const outBadge = s.outcome==='TP1'
+      ? `<span class="pill enter">✅ ĐÃ CHỐT TP1</span>`
+      : (s.outcome==='SL' ? `<span class="pill skip">❌ DÍNH SL</span>` : `
+          <button class="btn btn-tp" onclick="markOutcome('${esc(s.signal_id)}',true)">✅ Chạm TP1</button>
+          <button class="btn btn-sl" onclick="markOutcome('${esc(s.signal_id)}',false)">❌ Dính SL</button>
+        `);
+    return `
+      <div class="sig">
+        <div class="sig-top">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="pill ${dc}">${esc(s.decision)}</span>
+            <span class="pill ${sc}">${esc(s.event)} ${esc(s.symbol)} M${esc(s.timeframe)}</span>
+            <span class="sub">${esc(s.ts_vn)} VN · ${esc(s.engine)}</span>
+          </div>
+          <div class="score" style="color:${dc==='enter'?'var(--green)':(dc==='watch'?'var(--amber)':'var(--red)')}">${s.score}%</div>
+        </div>
+        <div class="levels">
+          <span>Entry: <b>${esc(s.entry)}</b></span>
+          <span>SL: <b>${esc(s.sl??'—')}</b></span>
+          <span>TP1: <b>${esc(s.tp1??'—')}</b></span>
+          <span>TP2: <b>${esc(s.tp2??'—')}</b></span>
+          <span>TP3: <b>${esc(s.tp3??'—')}</b></span>
+          <span>ADX: <b>${esc(s.adx??'—')}</b></span>
+          <span>RSI: <b>${esc(s.rsi??'—')}</b></span>
+        </div>
+        ${hasAg ? `<div class="agents">
+          <div>🟢 <b>Bull:</b> ${esc(s.bull)}</div>
+          <div>🔴 <b>Bear:</b> ${esc(s.bear)}</div>
+          <div>⚖️ <b>Trọng tài:</b> ${esc(s.judge)}</div>
+        </div>` : ''}
+        <div class="actions">${outBadge}<span class="sub">ID: ${esc(s.signal_id)}</span></div>
+        ${(s.reasons&&s.reasons.length)?`<details><summary>Xem chỉ số & lý do chi tiết (${s.reasons.length})</summary><ul>${s.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul></details>`:''}
+      </div>`;
+  }).join('');
+}
+async function loadData(){
+  try{
+    const r = await fetch('/api/signals');
+    cachedData = await r.json();
+    document.getElementById('lastSync').textContent = 'Cập nhật lúc ' + new Date().toLocaleTimeString('vi-VN');
+    render();
+  }catch(e){
+    document.getElementById('lastSync').textContent = 'Lỗi tải dữ liệu';
+  }
+}
+loadData();
+setInterval(loadData, 15000);
+</script>
+</body>
+</html>
+"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard():
+    return DASHBOARD_HTML
