@@ -693,9 +693,11 @@ DASHBOARD_HTML = """<!doctype html>
         <button class="btn" data-tf="6" onclick="setTF('6')">M6</button>
         <button class="btn" data-tf="15" onclick="setTF('15')">M15</button>
         <button class="btn" data-tf="60" onclick="setTF('60')">H1</button>
+        <a class="btn" href="https://vn.tradingview.com/chart/SaMrtXwh/" target="_blank" rel="noopener" style="text-decoration:none;border-color:#38bdf866;color:#7dd3fc">Mở TradingView ↗</a>
       </div>
     </div>
     <div id="tv_chart_wrap" style="height:440px;width:100%;border-radius:8px;overflow:hidden;border:1px solid var(--line)"></div>
+    <div id="activePlan" style="margin-top:10px"></div>
   </div>
 
   <div class="filters">
@@ -795,6 +797,41 @@ function render(){
   `;
   const items = cachedData.signals.filter(s => curFilter==='ALL' || s.decision===curFilter);
   const el = document.getElementById('list');
+  const ap = document.getElementById('activePlan');
+  const latest = (cachedData.signals && cachedData.signals.length) ? cachedData.signals[0] : null;
+  if(ap){
+    if(latest && latest.entry != null && latest.sl != null && latest.tp1 != null){
+      const levels = [
+        {k:'TP3', v:latest.tp3, c:'#22c55e'},
+        {k:'TP2', v:latest.tp2, c:'#f59e0b'},
+        {k:'TP1', v:latest.tp1, c:'#38bdf8'},
+        {k:'ENTRY', v:latest.entry, c:'#e6edf7'},
+        {k:'SL', v:latest.sl, c:'#ef4444'},
+      ].filter(x=>x.v!=null);
+      const nums = levels.map(x=>Number(x.v));
+      const mn = Math.min(...nums), mx = Math.max(...nums), span = Math.max(mx-mn, 0.01);
+      const barHtml = levels.map(x=>{
+        const p = Math.round((Number(x.v)-mn)*100/span);
+        return `<div style="display:grid;grid-template-columns:56px 1fr 78px;gap:8px;align-items:center;font-size:12px">
+          <b style="color:${x.c}">${x.k}</b>
+          <div style="height:8px;background:#0b0f17;border-radius:99px;position:relative;border:1px solid var(--line)">
+            <div style="position:absolute;left:${Math.max(0,Math.min(96,p))}%;top:-2px;width:10px;height:10px;border-radius:50%;background:${x.c};transform:translateX(-50%)"></div>
+          </div>
+          <span style="text-align:right;font-variant-numeric:tabular-nums"><b>${esc(x.v)}</b></span>
+        </div>`;
+      }).join('');
+      const dc = latest.decision==='VÀO LỆNH'?'enter':(latest.decision==='CÂN NHẮC'?'watch':'skip');
+      ap.innerHTML = `<div style="background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px">
+        <div class="sig-top" style="margin-bottom:8px">
+          <div style="font-size:13px;font-weight:700">🎯 Mức Entry / SL / TP lệnh mới nhất · ${esc(latest.event)} ${esc(latest.symbol)} M${esc(latest.timeframe)}</div>
+          <span class="pill ${dc}">${esc(latest.decision)} · ${latest.score}%</span>
+        </div>
+        <div style="display:grid;gap:6px">${barHtml}</div>
+      </div>`;
+    } else {
+      ap.innerHTML = `<div class="sub" style="padding:6px 2px">🎯 Chưa có lệnh mới nào để vẽ mức <b>Entry / SL / TP1 / TP2 / TP3</b> — sẽ tự hiện ngay khi TradingView bắn tín hiệu.</div>`;
+    }
+  }
   if(!items.length){
     el.innerHTML = `<div class="empty">Chưa có tín hiệu nào khớp bộ lọc. Khi TradingView bắn lệnh về, tín hiệu sẽ tự hiện tại đây!</div>`;
     return;
