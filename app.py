@@ -2,6 +2,7 @@ import json
 import os
 import time
 from datetime import datetime, timezone, timedelta
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -30,7 +31,7 @@ AI_MODEL = os.getenv("AI_MODEL", "vgpt/gpt-5.6-terra").strip()
 
 VN_TZ = timezone(timedelta(hours=7))
 
-app = FastAPI(title="AUTOBOT PRIME AI Webhook", version="1.1.0")
+app = FastAPI(title="AUTOBOT PRIME Multi-Agent AI Webhook", version="2.0.0")
 
 
 class SignalPayload(BaseModel):
@@ -299,65 +300,36 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
     return score, "HEURISTIC", reasons
 
 
-SYSTEM_PROMPT_TA = (
-    "Bạn là chuyên gia phân tích kỹ thuật XAUUSD (scalping M2/M3, tín hiệu trên Heikin Ashi) cho hệ thống AUTOBOT PRIME. "
-    "Nhiệm vụ duy nhất: ước tính xác suất chạm TP1 trước khi chạm SL (win_pct từ 5 đến 95) "
-    "dựa trên dữ liệu tín hiệu TradingView.\n"
-    "Bối cảnh thực tế từ backtest AUTOBOT PRIME:\n"
-    "- Mức nền TP1: khoảng 72%–75% khi thuận xu hướng M15/H1.\n"
-    "- Khung 13:30–16:00 VN từng có tỷ lệ SL cao (~35%), nên thận trọng hơn.\n"
-    "- Khung 20:00–00:00 VN và 02:00–05:00 VN có thanh khoản & tỷ lệ thắng tốt hơn.\n"
-    "- ADX >= 25 và +DI/-DI cùng hướng lệnh giúp tăng xác suất; ADX < 18 là vùng đi ngang nhiễu.\n"
-    "- Ngược xu hướng M15 hoặc H1 làm giảm mạnh xác suất thắng.\n"
-    "- vol_ratio >= 1.2 ủng hộ breakout thật; vol_ratio < 0.8 dễ fakeout.\n"
-    "- Dữ liệu NẾN THẬT (bổ sung để khắc phục độ trễ Heikin Ashi):\n"
-    "  * BUY mà upper_wick_ratio >= 0.45 hoặc dist_res_atr <= 0.35 → rủi ro fakeout/chạm cản cao.\n"
-    "  * SELL mà lower_wick_ratio >= 0.45 hoặc dist_sup_atr <= 0.35 → rủi ro bật đáy cao.\n"
-    "  * |ema_dist_atr| >= 2.8 → giá đã chạy xa trung bình, dễ bị kéo ngược.\n"
-    "  * atr_ratio < 0.65 (thị trường chết) hoặc > 2.2 (giật bão) → hạ điểm.\n"
-    "- TIN ĐỎ USD: nếu usd_high_news.in_window = true (trong ±45 phút có CPI/NFP/FOMC/PPI...) → giảm mạnh win_pct và ưu tiên BỎ QUA/CÂN NHẮC.\n"
-    "- Không thổi phồng % thắng (tránh cho 90–95% nếu thiếu đồng thuận đa khung).\n"
+PROMPT_BULL = (
+    "Bạn là BULL AGENT (phe ủng hộ kèo) cho hệ thống AUTOBOT PRIME đánh XAUUSD khung M3/M6. "
+    "Dựa strictly vào dữ liệu JSON được cung cấp, hãy nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) "
+    "trình bày luận điểm MẠNH NHẤT ủng hộ lệnh này chạm TP1 trước SL."
+)
+
+PROMPT_BEAR = (
+    "Bạn là BEAR AGENT (phe phản biện/bắt lỗi) cho hệ thống AUTOBOT PRIME đánh XAUUSD khung M3/M6 "
+    "(tín hiệu trên Heikin Ashi nên cần soi kỹ nến thật). "
+    "Dựa strictly vào dữ liệu JSON được cung cấp, hãy nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) "
+    "chỉ ra RỦI RO LỚN NHẤT khiến lệnh này dính SL hoặc fakeout (râu nến thật, sát cản, giãn EMA, ATR, volume, giờ xấu, tin đỏ USD)."
+)
+
+PROMPT_JUDGE = (
+    "Bạn là RISK JUDGE (Trọng tài quản trị rủi ro) của hệ thống multi-agent kiểu TradingAgents "
+    "cho AUTOBOT PRIME đánh XAUUSD khung M3/M6 (tín hiệu trên Heikin Ashi).\n"
+    "Nhiệm vụ: đọc kỹ dữ liệu định lượng + lập luận BULL AGENT + phản biện BEAR AGENT + tin đỏ USD, "
+    "sau đó ước tính xác suất chạm TP1 trước SL (win_pct từ 5 đến 95) một cách KHÁCH QUAN, KHÔNG thiên vị.\n"
+    "Quy chuẩn từ backtest thực tế:\n"
+    "- Mức nền TP1: 72%–75% khi thuận M15/H1 và cấu trúc nến thật sạch.\n"
+    "- Khung 13:30–16:00 VN từng có tỷ lệ SL cao (~35%); 20:00–00:00 & 02:00–05:00 VN ổn hơn.\n"
+    "- Phạt nặng nếu: ngược M15/H1, râu nến thật ngược chiều >= 0.45, sát đỉnh/đáy <= 0.35 ATR, |ema_dist_atr| >= 2.8, atr_ratio < 0.65 hoặc > 2.2, vol_ratio < 0.8.\n"
+    "- TIN ĐỎ USD trong ±45 phút (usd_high_news.in_window = true): giảm mạnh win_pct, ưu tiên BỎ QUA/CÂN NHẮC.\n"
+    "- Không thổi phồng % thắng (tránh cho > 85% nếu còn điểm yếu từ Bear Agent).\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
-    '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu ngắn tiếng Việt nêu lý do chính"}'
+    '{"win_pct": 74.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull và Bear"}'
 )
 
 
-def openai_compat_score(sig: dict, base_score: float, now_vn: datetime, news_info: Optional[dict] = None) -> Optional[tuple[float, str, str]]:
-    if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
-        return None
-    user_content = json.dumps(
-        {
-            "event": sig.get("event"),
-            "symbol": sig.get("symbol"),
-            "timeframe_min": sig.get("timeframe"),
-            "time_vn": now_vn.strftime("%Y-%m-%d %H:%M"),
-            "entry": sig.get("entry"),
-            "real_close": sig.get("real_close"),
-            "sl": sig.get("sl"),
-            "tp1": sig.get("tp1"),
-            "tp2": sig.get("tp2"),
-            "tp3": sig.get("tp3"),
-            "adx": sig.get("adx"),
-            "di_p": sig.get("di_p"),
-            "di_m": sig.get("di_m"),
-            "rsi": sig.get("rsi"),
-            "atr": sig.get("atr"),
-            "atr_ratio": sig.get("atr_ratio"),
-            "vol_ratio": sig.get("vol_ratio"),
-            "body_ratio": sig.get("body_ratio"),
-            "upper_wick_ratio": sig.get("upper_wick_ratio"),
-            "lower_wick_ratio": sig.get("lower_wick_ratio"),
-            "ema_dist_atr": sig.get("ema_dist_atr"),
-            "dist_res_atr": sig.get("dist_res_atr"),
-            "dist_sup_atr": sig.get("dist_sup_atr"),
-            "ema_slope": sig.get("ema_slope"),
-            "mtf_15m": sig.get("mtf_15m"),
-            "mtf_60m": sig.get("mtf_60m"),
-            "usd_high_news": news_info,
-            "baseline_heuristic_pct": base_score,
-        },
-        ensure_ascii=False,
-    )
+def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optional[str]:
     try:
         resp = requests.post(
             f"{AI_BASE_URL}/chat/completions",
@@ -369,27 +341,90 @@ def openai_compat_score(sig: dict, base_score: float, now_vn: datetime, news_inf
                 "model": AI_MODEL,
                 "temperature": 0.2,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT_TA},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_content},
                 ],
             },
-            timeout=20,
+            timeout=timeout,
         )
         if not resp.ok:
             print(f"[AI API ERROR] {resp.status_code}: {resp.text[:200]}")
             return None
-        content = resp.json()["choices"][0]["message"]["content"].strip()
+        return resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception as exc:
+        print(f"[AI API EXCEPTION] {exc}")
+        return None
+
+
+def multi_agent_score(sig: dict, base_score: float, now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
+    if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
+        return None
+
+    payload_dict = {
+        "event": sig.get("event"),
+        "symbol": sig.get("symbol"),
+        "timeframe_min": sig.get("timeframe"),
+        "time_vn": now_vn.strftime("%Y-%m-%d %H:%M"),
+        "entry": sig.get("entry"),
+        "real_close": sig.get("real_close"),
+        "sl": sig.get("sl"),
+        "tp1": sig.get("tp1"),
+        "tp2": sig.get("tp2"),
+        "tp3": sig.get("tp3"),
+        "adx": sig.get("adx"),
+        "di_p": sig.get("di_p"),
+        "di_m": sig.get("di_m"),
+        "rsi": sig.get("rsi"),
+        "atr": sig.get("atr"),
+        "atr_ratio": sig.get("atr_ratio"),
+        "vol_ratio": sig.get("vol_ratio"),
+        "body_ratio": sig.get("body_ratio"),
+        "upper_wick_ratio": sig.get("upper_wick_ratio"),
+        "lower_wick_ratio": sig.get("lower_wick_ratio"),
+        "ema_dist_atr": sig.get("ema_dist_atr"),
+        "dist_res_atr": sig.get("dist_res_atr"),
+        "dist_sup_atr": sig.get("dist_sup_atr"),
+        "ema_slope": sig.get("ema_slope"),
+        "mtf_15m": sig.get("mtf_15m"),
+        "mtf_60m": sig.get("mtf_60m"),
+        "usd_high_news": news_info,
+        "baseline_heuristic_pct": base_score,
+    }
+    market_json = json.dumps(payload_dict, ensure_ascii=False)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_bull = pool.submit(_call_llm, PROMPT_BULL, market_json, 15)
+        f_bear = pool.submit(_call_llm, PROMPT_BEAR, market_json, 15)
+        bull_arg = f_bull.result() or "Không có dữ liệu phản hồi từ Bull Agent."
+        bear_arg = f_bear.result() or "Không có dữ liệu phản hồi từ Bear Agent."
+
+    judge_input = json.dumps(
+        {
+            "market_data": payload_dict,
+            "bull_case": bull_arg,
+            "bear_case": bear_arg,
+        },
+        ensure_ascii=False,
+    )
+    content = _call_llm(PROMPT_JUDGE, judge_input, 20)
+    if not content:
+        return None
+    try:
         if content.startswith("```"):
             content = content.strip("`").replace("json\n", "", 1).strip()
         parsed = json.loads(content)
         win_pct = max(5.0, min(95.0, round(float(parsed["win_pct"]), 1)))
         reason = str(parsed.get("reason", "")).strip()
-        decision = str(parsed.get("decision", "")).strip().upper()
-        if decision not in ("VÀO LỆNH", "CÂN NHẮC", "BỎ QUA"):
-            decision = "VÀO LỆNH" if win_pct >= MIN_ENTER_PCT else ("CÂN NHẮC" if win_pct >= MIN_WATCH_PCT else "BỎ QUA")
-        return win_pct, decision, reason
+        decision = "VÀO LỆNH" if win_pct >= MIN_ENTER_PCT else ("CÂN NHẮC" if win_pct >= MIN_WATCH_PCT else "BỎ QUA")
+        return {
+            "win_pct": win_pct,
+            "decision": decision,
+            "reason": reason,
+            "bull": bull_arg,
+            "bear": bear_arg,
+        }
     except Exception as exc:
-        print(f"[AI API EXCEPTION] {exc}")
+        print(f"[JUDGE PARSE ERROR] {exc} | raw={content[:200]}")
         return None
 
 
@@ -465,14 +500,18 @@ def webhook(payload: SignalPayload):
     now_utc = datetime.now(timezone.utc)
     news_info = check_usd_high_impact_news(now_utc)
     score, engine, reasons = score_signal(sig, now_vn, news_info)
-    ai_res = openai_compat_score(sig, score, now_vn, news_info)
+    ma_res = multi_agent_score(sig, score, now_vn, news_info)
     note = ""
-    if ai_res is not None:
-        ai_pct, ai_decision, ai_reason = ai_res
-        reasons.insert(0, f"AI ({AI_MODEL}): {ai_pct:.1f}% — {ai_reason}")
-        score = ai_pct
-        decision = ai_decision
-        engine = f"{engine}+AI"
+    bull_txt = ""
+    bear_txt = ""
+    judge_txt = ""
+    if ma_res is not None:
+        score = ma_res["win_pct"]
+        decision = ma_res["decision"]
+        bull_txt = ma_res["bull"]
+        bear_txt = ma_res["bear"]
+        judge_txt = ma_res["reason"]
+        engine = f"{engine}+AGENTS"
     else:
         if score >= MIN_ENTER_PCT:
             decision = "VÀO LỆNH"
@@ -483,7 +522,16 @@ def webhook(payload: SignalPayload):
         note = gemini_comment(sig, score, decision, reasons)
 
     badge = "🟢" if decision == "VÀO LỆNH" else ("🟡" if decision == "CÂN NHẮC" else "🔴")
-    sig.update({"score": score, "engine": engine, "decision": decision, "reasons": reasons, "usd_news": news_info})
+    sig.update({
+        "score": score,
+        "engine": engine,
+        "decision": decision,
+        "reasons": reasons,
+        "usd_news": news_info,
+        "bull": bull_txt,
+        "bear": bear_txt,
+        "judge": judge_txt,
+    })
     _append_jsonl(SIGNALS_FILE, sig)
 
     lines = [
@@ -496,7 +544,14 @@ def webhook(payload: SignalPayload):
         mins = news_info["minutes_away"]
         when_txt = f"sau {mins}p" if mins >= 0 else f"đã ra {abs(mins)}p trước"
         lines.append(f"⚠️ <b>Tin đỏ USD:</b> {news_info['title']} ({when_txt})")
-    lines.extend(["", "<b>Lý do:</b>", *[f"• {r}" for r in reasons]])
+    if ma_res is not None:
+        lines.extend([
+            "",
+            f"🟢 <b>Bull:</b> {bull_txt}",
+            f"🔴 <b>Bear:</b> {bear_txt}",
+            f"⚖️ <b>Trọng tài:</b> {judge_txt}",
+        ])
+    lines.extend(["", "<b>Chỉ số & Lý do:</b>", *[f"• {r}" for r in reasons]])
     if note:
         lines.extend(["", f"<b>AI nhận định:</b> {note}"])
 
