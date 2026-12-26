@@ -22,11 +22,15 @@ DATA_DIR.mkdir(exist_ok=True)
 SIGNALS_FILE = DATA_DIR / "signals.jsonl"
 OUTCOMES_FILE = DATA_DIR / "outcomes.jsonl"
 KEYS_FILE = DATA_DIR / "keys.json"
+USERS_FILE = DATA_DIR / "users.json"
 
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 ADMIN_KEY = os.getenv("ADMIN_KEY", WEBHOOK_SECRET or "admin-autobot-2026").strip()
 SESSION_SECRET = os.getenv("SESSION_SECRET", ADMIN_KEY).strip()
 SESSION_COOKIE = "autobot_session"
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
 MIN_ENTER_PCT = float(os.getenv("MIN_ENTER_PCT", "74"))
 MIN_WATCH_PCT = float(os.getenv("MIN_WATCH_PCT", "68"))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -81,6 +85,57 @@ class OutcomePayload(BaseModel):
 
 class LoginPayload(BaseModel):
     key: str
+
+
+class RegisterPayload(BaseModel):
+    email: str
+    password: str
+    name: str = ""
+    key: str = ""
+
+
+class AccountLoginPayload(BaseModel):
+    email: str
+    password: str
+
+
+class RedeemKeyPayload(BaseModel):
+    key: str
+
+
+def _load_users() -> dict:
+    if not USERS_FILE.exists():
+        return {}
+    try:
+        return json.loads(USERS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_users(data: dict) -> None:
+    USERS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _hash_password(password: str, salt: Optional[str] = None) -> str:
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000)
+    return f"{salt}${dk.hex()}"
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    if not stored or "$" not in stored:
+        return False
+    salt, _ = stored.split("$", 1)
+    return hmac.compare_digest(_hash_password(password, salt), stored)
+
+
+def _user_has_active_license(user: dict) -> tuple[bool, Optional[str]]:
+    lk = user.get("license_key")
+    if lk:
+        ok, _, _, exp_iso = _check_license_key(lk)
+        if ok:
+            return True, exp_iso
+    return False, user.get("expires_at")
 
 
 class CreateKeyPayload(BaseModel):
@@ -147,13 +202,23 @@ def _check_license_key(raw_key: str) -> tuple[bool, bool, str, Optional[str]]:
 
 def _get_session(request: Request) -> tuple[bool, bool, str, Optional[str]]:
     token = request.cookies.get(SESSION_COOKIE)
-    raw_key = _verify_token(token)
-    if not raw_key:
+    raw = _verify_token(token)
+    if not raw:
         return False, False, "", None
-    ok, is_admin, _, exp_iso = _check_license_key(raw_key)
+    if raw.startswith("user:"):
+        email = raw[5:]
+        users = _load_users()
+        u = users.get(email)
+        if not u:
+            return False, False, "", None
+        active, exp_iso = _user_has_active_license(u)
+        if not active:
+            return False, False, "", None
+        return True, bool(u.get("is_admin", False)), email, exp_iso
+    ok, is_admin, _, exp_iso = _check_license_key(raw)
     if not ok:
         return False, False, "", None
-    return True, is_admin, raw_key, exp_iso
+    return True, is_admin, raw, exp_iso
 
 
 def _check_secret(secret: Optional[str]) -> None:
@@ -677,6 +742,119 @@ def api_logout(response: Response):
     return {"ok": True}
 
 
+@app.post("/api/auth/register")
+def api_register(payload: RegisterPayload, response: Response):
+    email = payload.email.strip().lower()
+    if len(email) < 3 or len(payload.password) < 6:
+        raise HTTPException(status_code=400, detail="Email/tài khoản tối thiểu 3 ký tự và mật khẩu >= 6 ký tự.")
+    users = _load_users()
+    if email in users:
+        raise HTTPException(status_code=400, detail="Tài khoản đã tồn tại.")
+    license_key = payload.key.strip()
+    if license_key:
+        ok, _, msg, _ = _check_license_key(license_key)
+        if not ok:
+            raise HTTPException(status_code=400, detail=f"License Key không hợp lệ: {msg}")
+    users[email] = {
+        "name": payload.name.strip() or email.split("@")[0],
+        "password_hash": _hash_password(payload.password),
+        "provider": "local",
+        "license_key": license_key or None,
+        "is_admin": False,
+        "created_at": datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M"),
+    }
+    _save_users(users)
+    if license_key:
+        token = _sign_token(f"user:{email}")
+        response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=30 * 86400)
+        return {"ok": True, "activated": True, "email": email}
+    return {"ok": True, "activated": False, "email": email, "message": "Tạo tài khoản thành công! Vui lòng đăng nhập kèm License Key."}
+
+
+@app.post("/api/auth/login-account")
+def api_login_account(payload: AccountLoginPayload, response: Response):
+    email = payload.email.strip().lower()
+    users = _load_users()
+    u = users.get(email)
+    if not u or u.get("provider") != "local" or not _verify_password(payload.password, u.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Sai tài khoản hoặc mật khẩu.")
+    active, exp_iso = _user_has_active_license(u)
+    if not active:
+        raise HTTPException(status_code=403, detail="Tài khoản chưa kích hoạt License Key hoặc key đã hết hạn. Vui lòng dùng tab 'Đăng nhập bằng Key' hoặc liên hệ Admin.")
+    token = _sign_token(f"user:{email}")
+    response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=30 * 86400)
+    return {"ok": True, "is_admin": bool(u.get("is_admin", False)), "expires_at": exp_iso}
+
+
+@app.get("/auth/google")
+def google_login(request: Request):
+    from urllib.parse import urlencode
+    if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET):
+        raise HTTPException(
+            status_code=503,
+            detail="Chưa cấu hình GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET trên Render Environment.",
+        )
+    redirect_uri = GOOGLE_REDIRECT_URI or str(request.url_for("google_callback"))
+    params = urlencode({
+        "client_id": GOOGLE_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "prompt": "select_account",
+    })
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+
+
+@app.get("/auth/google/callback", name="google_callback")
+def google_callback(code: str, request: Request):
+    from fastapi.responses import RedirectResponse
+    if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET):
+        return RedirectResponse("/?err=google_not_configured")
+    redirect_uri = GOOGLE_REDIRECT_URI or str(request.url_for("google_callback"))
+    tok_resp = requests.post(
+        "https://oauth2.googleapis.com/token",
+        data={
+            "code": code,
+            "client_id": GOOGLE_CLIENT_ID,
+            "client_secret": GOOGLE_CLIENT_SECRET,
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+        },
+        timeout=10,
+    )
+    if not tok_resp.ok:
+        return RedirectResponse("/?err=google_token_failed")
+    access_token = tok_resp.json().get("access_token", "")
+    info_resp = requests.get(
+        "https://www.googleapis.com/oauth2/v3/userinfo",
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=10,
+    )
+    if not info_resp.ok:
+        return RedirectResponse("/?err=google_userinfo_failed")
+    info = info_resp.json()
+    email = str(info.get("email", "")).strip().lower()
+    if not email:
+        return RedirectResponse("/?err=google_no_email")
+    users = _load_users()
+    if email not in users:
+        users[email] = {
+            "name": info.get("name", email.split("@")[0]),
+            "provider": "google",
+            "license_key": None,
+            "is_admin": False,
+            "created_at": datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M"),
+        }
+        _save_users(users)
+    active, _ = _user_has_active_license(users[email])
+    if not active:
+        return RedirectResponse("/?err=need_key")
+    resp = RedirectResponse("/")
+    resp.set_cookie(key=SESSION_COOKIE, value=_sign_token(f"user:{email}"), httponly=True, samesite="lax", max_age=30 * 86400)
+    return resp
+
+
 @app.get("/api/admin/keys")
 def api_list_keys(request: Request):
     ok, is_admin, _, _ = _get_session(request)
@@ -1167,56 +1345,99 @@ LOGIN_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>AUTOBOT PRIME · Đăng nhập License Key</title>
+<title>Đăng nhập · AUTOBOT PRIME AI</title>
 <style>
-  :root{--bg:#0b0f17;--card:#131a26;--line:#243044;--txt:#e6edf7;--muted:#8ea0bc;--blue:#38bdf8;--red:#ef4444}
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:16px}
-  .box{width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px}
-  h1{font-size:20px;margin:0 0 6px}
-  p{font-size:13px;color:var(--muted);margin:0 0 18px}
-  input{width:100%;background:#0b0f17;border:1px solid var(--line);color:var(--txt);padding:11px 12px;border-radius:9px;font-size:14px;outline:none;margin-bottom:12px}
-  input:focus{border-color:var(--blue)}
-  button{width:100%;background:#0ea5e9;border:none;color:#fff;font-weight:700;padding:11px;border-radius:9px;font-size:14px;cursor:pointer}
-  button:hover{opacity:.92}
-  .err{color:#f87171;font-size:13px;margin-top:10px;min-height:18px}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0f17;color:#e6edf7;padding:16px}
+  .card{width:100%;max-width:410px;background:#131a26;border:1px solid #243044;border-radius:16px;padding:26px 22px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+  h1{margin:0 0 6px;font-size:21px;text-align:center}
+  p{margin:0 0 16px;font-size:13px;color:#8ea0bc;text-align:center}
+  .tabs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:14px}
+  .tab{background:#0b0f17;border:1px solid #243044;color:#8ea0bc;padding:8px 6px;border-radius:8px;font-size:12px;font-weight:600;cursor:pointer}
+  .tab.active{background:#0ea5e922;border-color:#38bdf8;color:#7dd3fc}
+  input{width:100%;background:#0b0f17;border:1px solid #243044;color:#e6edf7;padding:11px 13px;border-radius:10px;font-size:14px;margin-bottom:10px;outline:none}
+  input:focus{border-color:#38bdf8}
+  .btn-main{width:100%;background:linear-gradient(90deg,#0ea5e9,#22c55e);color:#041016;font-weight:700;border:none;border-radius:10px;padding:11px;font-size:14px;cursor:pointer}
+  .btn-google{width:100%;display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;background:#1a2333;border:1px solid #2d3d57;color:#e6edf7;font-weight:600;border-radius:10px;padding:10px;font-size:13px;cursor:pointer;text-decoration:none}
+  .btn-google:hover{border-color:#38bdf8}
+  .div{display:flex;align-items:center;gap:8px;margin:12px 0;color:#64748b;font-size:12px}
+  .div:before,.div:after{content:"";flex:1;height:1px;background:#243044}
+  .err{color:#f87171;font-size:12px;margin-top:10px;text-align:center;min-height:18px}
+  .ok{color:#4ade80;font-size:12px;margin-top:10px;text-align:center}
+  .pane{display:none}.pane.active{display:block}
 </style>
 </head>
 <body>
-<div class="box">
-  <h1>🔐 AUTOBOT PRIME</h1>
-  <p>Nhập License Key (1 ngày / 7 ngày / 1 tháng / 3 tháng / Vĩnh viễn) để truy cập Dashboard tín hiệu AI.</p>
-  <form onsubmit="doLogin(event)">
-    <input id="keyInput" type="password" placeholder="Nhập License Key..." autocomplete="off" required autofocus/>
-    <button type="submit" id="btnLogin">Đăng nhập</button>
+<div class="card">
+  <h1>🔐 AUTOBOT PRIME AI</h1>
+  <p>Đăng nhập bằng License Key, Tài khoản, hoặc Google.</p>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('key',this)">License Key</button>
+    <button class="tab" onclick="showTab('login',this)">Tài khoản</button>
+    <button class="tab" onclick="showTab('reg',this)">Đăng ký</button>
+  </div>
+
+  <form id="pane-key" class="pane active" onsubmit="doKeyLogin(event)">
+    <input id="keyInput" type="password" placeholder="Nhập License Key / Admin Key..." autofocus required/>
+    <button class="btn-main" type="submit">Kích hoạt &amp; Vào Dashboard</button>
   </form>
-  <div class="err" id="errMsg"></div>
+
+  <form id="pane-login" class="pane" onsubmit="doAccLogin(event)">
+    <input id="liEmail" type="text" placeholder="Email hoặc tên tài khoản" required/>
+    <input id="liPass" type="password" placeholder="Mật khẩu" required/>
+    <button class="btn-main" type="submit">Đăng nhập</button>
+  </form>
+
+  <form id="pane-reg" class="pane" onsubmit="doRegister(event)">
+    <input id="rgName" type="text" placeholder="Tên hiển thị (tùy chọn)"/>
+    <input id="rgEmail" type="text" placeholder="Email hoặc tên tài khoản" required/>
+    <input id="rgPass" type="password" placeholder="Mật khẩu (>= 6 ký tự)" required/>
+    <input id="rgKey" type="text" placeholder="License Key (tùy chọn, kích hoạt luôn)"/>
+    <button class="btn-main" type="submit">Tạo tài khoản</button>
+  </form>
+
+  <div class="div">hoặc</div>
+  <a class="btn-google" href="/auth/google">🔵 Tiếp tục với Google</a>
+  <div class="err" id="msg"></div>
 </div>
 <script>
-async function doLogin(e){
+const qs = new URLSearchParams(location.search);
+if(qs.get('err')==='need_key') document.getElementById('msg').textContent='Tài khoản Google chưa được gán License Key. Vui lòng nhập key hoặc liên hệ Admin.';
+if(qs.get('err')==='google_not_configured') document.getElementById('msg').textContent='Google Login chưa cấu hình GOOGLE_CLIENT_ID trên Render.';
+
+function showTab(t, btn){
+  document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
+  document.querySelectorAll('.pane').forEach(p=>p.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('pane-'+t).classList.add('active');
+  document.getElementById('msg').textContent='';
+}
+function setMsg(txt, ok){
+  const el = document.getElementById('msg');
+  el.className = ok ? 'ok' : 'err';
+  el.textContent = txt;
+}
+async function doKeyLogin(e){
   e.preventDefault();
-  const btn = document.getElementById('btnLogin');
-  const err = document.getElementById('errMsg');
-  const key = document.getElementById('keyInput').value.trim();
-  err.textContent = '';
-  btn.disabled = true;
-  try{
-    const r = await fetch('/api/auth/login', {
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({key})
-    });
-    const d = await r.json().catch(()=>({}));
-    if(!r.ok){
-      err.textContent = d.detail || 'Key không hợp lệ.';
-      btn.disabled = false;
-      return;
-    }
-    location.reload();
-  }catch(ex){
-    err.textContent = 'Lỗi kết nối máy chủ.';
-    btn.disabled = false;
-  }
+  const r = await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:keyInput.value.trim()})});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){setMsg(d.detail||'Key không hợp lệ hoặc đã hết hạn.');return;}
+  location.href='/';
+}
+async function doAccLogin(e){
+  e.preventDefault();
+  const r = await fetch('/api/auth/login-account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:liEmail.value.trim(),password:liPass.value})});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){setMsg(d.detail||'Sai tài khoản hoặc mật khẩu.');return;}
+  location.href='/';
+}
+async function doRegister(e){
+  e.preventDefault();
+  const r = await fetch('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:rgName.value.trim(),email:rgEmail.value.trim(),password:rgPass.value,key:rgKey.value.trim()})});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){setMsg(d.detail||'Không tạo được tài khoản.');return;}
+  if(d.activated){location.href='/';return;}
+  setMsg(d.message||'Tạo tài khoản thành công!', true);
 }
 </script>
 </body>
