@@ -751,8 +751,9 @@ def api_register(payload: RegisterPayload, response: Response):
     if email in users:
         raise HTTPException(status_code=400, detail="Tài khoản đã tồn tại.")
     license_key = payload.key.strip()
+    is_adm_key = False
     if license_key:
-        ok, _, msg, _ = _check_license_key(license_key)
+        ok, is_adm_key, msg, _ = _check_license_key(license_key)
         if not ok:
             raise HTTPException(status_code=400, detail=f"License Key không hợp lệ: {msg}")
     users[email] = {
@@ -760,7 +761,7 @@ def api_register(payload: RegisterPayload, response: Response):
         "password_hash": _hash_password(payload.password),
         "provider": "local",
         "license_key": license_key or None,
-        "is_admin": False,
+        "is_admin": is_adm_key,
         "created_at": datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M"),
     }
     _save_users(users)
@@ -774,6 +775,10 @@ def api_register(payload: RegisterPayload, response: Response):
 @app.post("/api/auth/login-account")
 def api_login_account(payload: AccountLoginPayload, response: Response):
     email = payload.email.strip().lower()
+    if email == "admin" and ADMIN_KEY and hmac.compare_digest(payload.password.strip(), ADMIN_KEY):
+        token = _sign_token(ADMIN_KEY)
+        response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=30 * 86400)
+        return {"ok": True, "is_admin": True, "expires_at": None}
     users = _load_users()
     u = users.get(email)
     if not u or u.get("provider") != "local" or not _verify_password(payload.password, u.get("password_hash", "")):
@@ -1349,19 +1354,15 @@ LOGIN_HTML = """<!doctype html>
 <style>
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0f17;color:#e6edf7;padding:16px}
-  .card{width:100%;max-width:410px;background:#131a26;border:1px solid #243044;border-radius:16px;padding:26px 22px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+  .card{width:100%;max-width:400px;background:#131a26;border:1px solid #243044;border-radius:16px;padding:28px 24px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
   h1{margin:0 0 6px;font-size:21px;text-align:center}
-  p{margin:0 0 16px;font-size:13px;color:#8ea0bc;text-align:center}
-  .tabs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:14px}
-  .tab{background:#0b0f17;border:1px solid #243044;color:#8ea0bc;padding:8px 6px;border-radius:8px;font-size:12px;font-weight:600;cursor:pointer}
+  p{margin:0 0 18px;font-size:13px;color:#8ea0bc;text-align:center}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
+  .tab{background:#0b0f17;border:1px solid #243044;color:#8ea0bc;padding:9px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer}
   .tab.active{background:#0ea5e922;border-color:#38bdf8;color:#7dd3fc}
   input{width:100%;background:#0b0f17;border:1px solid #243044;color:#e6edf7;padding:11px 13px;border-radius:10px;font-size:14px;margin-bottom:10px;outline:none}
   input:focus{border-color:#38bdf8}
-  .btn-main{width:100%;background:linear-gradient(90deg,#0ea5e9,#22c55e);color:#041016;font-weight:700;border:none;border-radius:10px;padding:11px;font-size:14px;cursor:pointer}
-  .btn-google{width:100%;display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;background:#1a2333;border:1px solid #2d3d57;color:#e6edf7;font-weight:600;border-radius:10px;padding:10px;font-size:13px;cursor:pointer;text-decoration:none}
-  .btn-google:hover{border-color:#38bdf8}
-  .div{display:flex;align-items:center;gap:8px;margin:12px 0;color:#64748b;font-size:12px}
-  .div:before,.div:after{content:"";flex:1;height:1px;background:#243044}
+  .btn-main{width:100%;background:linear-gradient(90deg,#0ea5e9,#22c55e);color:#041016;font-weight:700;border:none;border-radius:10px;padding:12px;font-size:14px;cursor:pointer;margin-top:4px}
   .err{color:#f87171;font-size:12px;margin-top:10px;text-align:center;min-height:18px}
   .ok{color:#4ade80;font-size:12px;margin-top:10px;text-align:center}
   .pane{display:none}.pane.active{display:block}
@@ -1370,20 +1371,14 @@ LOGIN_HTML = """<!doctype html>
 <body>
 <div class="card">
   <h1>🔐 AUTOBOT PRIME AI</h1>
-  <p>Đăng nhập bằng License Key, Tài khoản, hoặc Google.</p>
+  <p>Đăng nhập bằng tài khoản của bạn để vào Dashboard.</p>
   <div class="tabs">
-    <button class="tab active" onclick="showTab('key',this)">License Key</button>
-    <button class="tab" onclick="showTab('login',this)">Tài khoản</button>
+    <button class="tab active" onclick="showTab('login',this)">Đăng nhập</button>
     <button class="tab" onclick="showTab('reg',this)">Đăng ký</button>
   </div>
 
-  <form id="pane-key" class="pane active" onsubmit="doKeyLogin(event)">
-    <input id="keyInput" type="password" placeholder="Nhập License Key / Admin Key..." autofocus required/>
-    <button class="btn-main" type="submit">Kích hoạt &amp; Vào Dashboard</button>
-  </form>
-
-  <form id="pane-login" class="pane" onsubmit="doAccLogin(event)">
-    <input id="liEmail" type="text" placeholder="Email hoặc tên tài khoản" required/>
+  <form id="pane-login" class="pane active" onsubmit="doAccLogin(event)">
+    <input id="liEmail" type="text" placeholder="Email hoặc tên tài khoản" autofocus required/>
     <input id="liPass" type="password" placeholder="Mật khẩu" required/>
     <button class="btn-main" type="submit">Đăng nhập</button>
   </form>
@@ -1392,19 +1387,13 @@ LOGIN_HTML = """<!doctype html>
     <input id="rgName" type="text" placeholder="Tên hiển thị (tùy chọn)"/>
     <input id="rgEmail" type="text" placeholder="Email hoặc tên tài khoản" required/>
     <input id="rgPass" type="password" placeholder="Mật khẩu (>= 6 ký tự)" required/>
-    <input id="rgKey" type="text" placeholder="License Key (tùy chọn, kích hoạt luôn)"/>
+    <input id="rgKey" type="text" placeholder="License Key kích hoạt" required/>
     <button class="btn-main" type="submit">Tạo tài khoản</button>
   </form>
 
-  <div class="div">hoặc</div>
-  <a class="btn-google" href="/auth/google">🔵 Tiếp tục với Google</a>
   <div class="err" id="msg"></div>
 </div>
 <script>
-const qs = new URLSearchParams(location.search);
-if(qs.get('err')==='need_key') document.getElementById('msg').textContent='Tài khoản Google chưa được gán License Key. Vui lòng nhập key hoặc liên hệ Admin.';
-if(qs.get('err')==='google_not_configured') document.getElementById('msg').textContent='Google Login chưa cấu hình GOOGLE_CLIENT_ID trên Render.';
-
 function showTab(t, btn){
   document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
   document.querySelectorAll('.pane').forEach(p=>p.classList.remove('active'));
@@ -1416,13 +1405,6 @@ function setMsg(txt, ok){
   const el = document.getElementById('msg');
   el.className = ok ? 'ok' : 'err';
   el.textContent = txt;
-}
-async function doKeyLogin(e){
-  e.preventDefault();
-  const r = await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:keyInput.value.trim()})});
-  const d = await r.json().catch(()=>({}));
-  if(!r.ok){setMsg(d.detail||'Key không hợp lệ hoặc đã hết hạn.');return;}
-  location.href='/';
 }
 async function doAccLogin(e){
   e.preventDefault();
