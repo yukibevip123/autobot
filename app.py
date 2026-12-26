@@ -26,11 +26,14 @@ USERS_FILE = DATA_DIR / "users.json"
 
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 ADMIN_KEY = os.getenv("ADMIN_KEY", WEBHOOK_SECRET or "admin-autobot-2026").strip()
+ADMIN_USER = os.getenv("ADMIN_USER", "admin").strip().lower()
+ADMIN_PASS = os.getenv("ADMIN_PASS", "").strip()
 SESSION_SECRET = os.getenv("SESSION_SECRET", ADMIN_KEY).strip()
 SESSION_COOKIE = "autobot_session"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
 GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+_RATE_BUCKETS: dict[str, list[float]] = {}
 MIN_ENTER_PCT = float(os.getenv("MIN_ENTER_PCT", "74"))
 MIN_WATCH_PCT = float(os.getenv("MIN_WATCH_PCT", "68"))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -43,7 +46,27 @@ AI_MODEL = os.getenv("AI_MODEL", "vgpt/gpt-5.6-terra").strip()
 
 VN_TZ = timezone(timedelta(hours=7))
 
-app = FastAPI(title="AUTOBOT PRIME Multi-Agent AI Webhook", version="2.0.0")
+app = FastAPI(title="AUTOBOT PRIME Multi-Agent AI Webhook", version="2.1.0")
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _check_rate_limit(key: str, max_hits: int = 12, window_sec: int = 300) -> None:
+    now = time.time()
+    hits = [t for t in _RATE_BUCKETS.get(key, []) if now - t < window_sec]
+    if len(hits) >= max_hits:
+        raise HTTPException(status_code=429, detail="Thao tác quá nhanh. Vui lòng thử lại sau vài phút.")
+    hits.append(now)
+    _RATE_BUCKETS[key] = hits
 
 
 class SignalPayload(BaseModel):
@@ -135,7 +158,33 @@ def _user_has_active_license(user: dict) -> tuple[bool, Optional[str]]:
         ok, _, _, exp_iso = _check_license_key(lk)
         if ok:
             return True, exp_iso
-    return False, user.get("expires_at")
+    trial_exp = user.get("trial_expires_at")
+    if trial_exp:
+        try:
+            if datetime.now(VN_TZ) <= datetime.fromisoformat(trial_exp):
+                return True, trial_exp
+        except Exception:
+            pass
+    return False, user.get("expires_at") or trial_exp
+
+
+def _get_auth_identity(request: Request) -> tuple[bool, bool, bool, str, Optional[str]]:
+    token = request.cookies.get(SESSION_COOKIE)
+    raw = _verify_token(token)
+    if not raw:
+        return False, False, False, "", None
+    if raw.startswith("user:"):
+        email = raw[5:]
+        users = _load_users()
+        u = users.get(email)
+        if not u:
+            return False, False, False, "", None
+        active, exp_iso = _user_has_active_license(u)
+        return True, active, bool(u.get("is_admin", False)), email, exp_iso
+    ok, is_admin, _, exp_iso = _check_license_key(raw)
+    if not ok:
+        return False, False, False, "", None
+    return True, True, is_admin, raw, exp_iso
 
 
 class CreateKeyPayload(BaseModel):
@@ -201,24 +250,10 @@ def _check_license_key(raw_key: str) -> tuple[bool, bool, str, Optional[str]]:
 
 
 def _get_session(request: Request) -> tuple[bool, bool, str, Optional[str]]:
-    token = request.cookies.get(SESSION_COOKIE)
-    raw = _verify_token(token)
-    if not raw:
+    logged_in, active, is_admin, ident, exp_iso = _get_auth_identity(request)
+    if not (logged_in and active):
         return False, False, "", None
-    if raw.startswith("user:"):
-        email = raw[5:]
-        users = _load_users()
-        u = users.get(email)
-        if not u:
-            return False, False, "", None
-        active, exp_iso = _user_has_active_license(u)
-        if not active:
-            return False, False, "", None
-        return True, bool(u.get("is_admin", False)), email, exp_iso
-    ok, is_admin, _, exp_iso = _check_license_key(raw)
-    if not ok:
-        return False, False, "", None
-    return True, is_admin, raw, exp_iso
+    return True, is_admin, ident, exp_iso
 
 
 def _check_secret(secret: Optional[str]) -> None:
@@ -743,52 +778,75 @@ def api_logout(response: Response):
 
 
 @app.post("/api/auth/register")
-def api_register(payload: RegisterPayload, response: Response):
+def api_register(payload: RegisterPayload, request: Request, response: Response):
+    client_ip = request.client.host if request.client else "unknown"
+    _check_rate_limit(f"reg:{client_ip}", max_hits=10, window_sec=300)
     email = payload.email.strip().lower()
     if len(email) < 3 or len(payload.password) < 6:
         raise HTTPException(status_code=400, detail="Email/tài khoản tối thiểu 3 ký tự và mật khẩu >= 6 ký tự.")
+    if email == ADMIN_USER or email == "admin":
+        raise HTTPException(status_code=400, detail="Tên tài khoản này đã được hệ thống giữ.")
     users = _load_users()
     if email in users:
         raise HTTPException(status_code=400, detail="Tài khoản đã tồn tại.")
-    license_key = payload.key.strip()
-    is_adm_key = False
-    if license_key:
-        ok, is_adm_key, msg, _ = _check_license_key(license_key)
-        if not ok:
-            raise HTTPException(status_code=400, detail=f"License Key không hợp lệ: {msg}")
+    now = datetime.now(VN_TZ)
+    trial_exp = (now + timedelta(days=7)).isoformat()
     users[email] = {
         "name": payload.name.strip() or email.split("@")[0],
         "password_hash": _hash_password(payload.password),
         "provider": "local",
-        "license_key": license_key or None,
-        "is_admin": is_adm_key,
-        "created_at": datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M"),
+        "license_key": None,
+        "trial_expires_at": trial_exp,
+        "is_admin": False,
+        "created_at": now.strftime("%Y-%m-%d %H:%M"),
     }
     _save_users(users)
-    if license_key:
-        token = _sign_token(f"user:{email}")
-        response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=30 * 86400)
-        return {"ok": True, "activated": True, "email": email}
-    return {"ok": True, "activated": False, "email": email, "message": "Tạo tài khoản thành công! Vui lòng đăng nhập kèm License Key."}
+    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    token = _sign_token(f"user:{email}")
+    response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, secure=is_https, samesite="lax", max_age=30 * 86400)
+    return {"ok": True, "activated": True, "email": email, "trial_expires_at": trial_exp}
 
 
 @app.post("/api/auth/login-account")
-def api_login_account(payload: AccountLoginPayload, response: Response):
+def api_login_account(payload: AccountLoginPayload, request: Request, response: Response):
+    client_ip = request.client.host if request.client else "unknown"
+    _check_rate_limit(f"login:{client_ip}", max_hits=15, window_sec=300)
     email = payload.email.strip().lower()
-    if email == "admin" and ADMIN_KEY and hmac.compare_digest(payload.password.strip(), ADMIN_KEY):
+    pw = payload.password
+    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    if (
+        (email == ADMIN_USER and ADMIN_PASS and hmac.compare_digest(pw, ADMIN_PASS))
+        or (email == "admin" and ADMIN_KEY and hmac.compare_digest(pw.strip(), ADMIN_KEY))
+    ):
         token = _sign_token(ADMIN_KEY)
-        response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=30 * 86400)
+        response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, secure=is_https, samesite="lax", max_age=30 * 86400)
         return {"ok": True, "is_admin": True, "expires_at": None}
     users = _load_users()
     u = users.get(email)
-    if not u or u.get("provider") != "local" or not _verify_password(payload.password, u.get("password_hash", "")):
+    if not u or u.get("provider") != "local" or not _verify_password(pw, u.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Sai tài khoản hoặc mật khẩu.")
     active, exp_iso = _user_has_active_license(u)
-    if not active:
-        raise HTTPException(status_code=403, detail="Tài khoản chưa kích hoạt License Key hoặc key đã hết hạn. Vui lòng dùng tab 'Đăng nhập bằng Key' hoặc liên hệ Admin.")
     token = _sign_token(f"user:{email}")
-    response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=30 * 86400)
-    return {"ok": True, "is_admin": bool(u.get("is_admin", False)), "expires_at": exp_iso}
+    response.set_cookie(key=SESSION_COOKIE, value=token, httponly=True, secure=is_https, samesite="lax", max_age=30 * 86400)
+    return {"ok": True, "is_admin": bool(u.get("is_admin", False)), "has_access": active, "expires_at": exp_iso}
+
+
+@app.post("/api/auth/redeem-key")
+def api_redeem_key(payload: RedeemKeyPayload, request: Request):
+    logged_in, _, is_admin, ident, _ = _get_auth_identity(request)
+    if not logged_in:
+        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập trước.")
+    new_key = payload.key.strip()
+    ok, is_adm_key, msg, exp_iso = _check_license_key(new_key)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"Key không hợp lệ: {msg}")
+    users = _load_users()
+    if ident in users:
+        users[ident]["license_key"] = new_key
+        if is_adm_key:
+            users[ident]["is_admin"] = True
+        _save_users(users)
+    return {"ok": True, "expires_at": exp_iso, "is_admin": is_admin or is_adm_key}
 
 
 @app.get("/auth/google")
@@ -1050,7 +1108,8 @@ DASHBOARD_HTML = """<!doctype html>
       </div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn" id="adminBtn" style="display:none;border-color:#a855f766;color:#d8b4fe" onclick="toggleAdmin()">🔑 Quản lý Key</button>
+      <button class="btn" id="redeemBtn" style="border-color:#38bdf866;color:#7dd3fc" onclick="redeemKey()">🔑 Nhập Key</button>
+      <button class="btn" id="adminBtn" style="display:none;border-color:#a855f766;color:#d8b4fe" onclick="toggleAdmin()">⚙️ Quản lý Key</button>
       <button class="btn" onclick="loadData()">↻ Làm mới</button>
       <button class="btn" onclick="logout()">Đăng xuất</button>
     </div>
@@ -1141,6 +1200,15 @@ function setFilter(f){
 }
 async function logout(){
   await fetch('/api/auth/logout', {method:'POST'});
+  location.reload();
+}
+async function redeemKey(){
+  const k = prompt('Nhập License Key (vd: ABP-XXXXXXXX):');
+  if(!k || !k.trim()) return;
+  const r = await fetch('/api/auth/redeem-key', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({key:k.trim()})});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){ alert(d.detail || 'Key không hợp lệ.'); return; }
+  alert('Kích hoạt Key thành công!');
   location.reload();
 }
 function toggleAdmin(){
@@ -1387,8 +1455,7 @@ LOGIN_HTML = """<!doctype html>
     <input id="rgName" type="text" placeholder="Tên hiển thị (tùy chọn)"/>
     <input id="rgEmail" type="text" placeholder="Email hoặc tên tài khoản" required/>
     <input id="rgPass" type="password" placeholder="Mật khẩu (>= 6 ký tự)" required/>
-    <input id="rgKey" type="text" placeholder="License Key kích hoạt" required/>
-    <button class="btn-main" type="submit">Tạo tài khoản</button>
+    <button class="btn-main" type="submit">Tạo tài khoản (Tặng 7 ngày dùng thử)</button>
   </form>
 
   <div class="err" id="msg"></div>
@@ -1415,11 +1482,53 @@ async function doAccLogin(e){
 }
 async function doRegister(e){
   e.preventDefault();
-  const r = await fetch('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:rgName.value.trim(),email:rgEmail.value.trim(),password:rgPass.value,key:rgKey.value.trim()})});
+  const r = await fetch('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:rgName.value.trim(),email:rgEmail.value.trim(),password:rgPass.value})});
   const d = await r.json().catch(()=>({}));
   if(!r.ok){setMsg(d.detail||'Không tạo được tài khoản.');return;}
-  if(d.activated){location.href='/';return;}
-  setMsg(d.message||'Tạo tài khoản thành công!', true);
+  location.href='/';
+}
+</script>
+</body>
+</html>
+"""
+
+
+LOCKED_HTML = """<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Kích hoạt Key · AUTOBOT PRIME AI</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0f17;color:#e6edf7;padding:16px}
+  .card{width:100%;max-width:420px;background:#131a26;border:1px solid #243044;border-radius:16px;padding:28px 24px;box-shadow:0 20px 50px rgba(0,0,0,.45);text-align:center}
+  h1{margin:0 0 8px;font-size:20px}
+  p{margin:0 0 18px;font-size:13px;color:#8ea0bc;line-height:1.5}
+  input{width:100%;background:#0b0f17;border:1px solid #243044;color:#e6edf7;padding:11px 13px;border-radius:10px;font-size:14px;margin-bottom:10px;outline:none}
+  .btn-main{width:100%;background:linear-gradient(90deg,#0ea5e9,#22c55e);color:#041016;font-weight:700;border:none;border-radius:10px;padding:12px;font-size:14px;cursor:pointer}
+  .btn-out{margin-top:12px;background:transparent;border:1px solid #243044;color:#8ea0bc;padding:8px 14px;border-radius:8px;cursor:pointer}
+  .err{color:#f87171;font-size:12px;margin-top:10px;min-height:18px}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>🔑 Cần kích hoạt License Key</h1>
+  <p>Tài khoản của bạn đã hết <b>7 ngày dùng thử miễn phí</b> hoặc key đã hết hạn. Vui lòng nhập License Key để mở khóa toàn bộ tính năng Dashboard.</p>
+  <form onsubmit="redeem(event)">
+    <input id="rk" placeholder="Nhập License Key (vd: ABP-XXXXXXXX)..." required autofocus/>
+    <button class="btn-main" type="submit">Kích hoạt &amp; Mở khóa</button>
+    <div class="err" id="err"></div>
+  </form>
+  <button class="btn-out" onclick="fetch('/api/auth/logout',{method:'POST'}).then(()=>location.href='/')">Đăng xuất</button>
+</div>
+<script>
+async function redeem(e){
+  e.preventDefault();
+  const r = await fetch('/api/auth/redeem-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:rk.value.trim()})});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){err.textContent = d.detail || 'Key không hợp lệ.';return;}
+  location.href='/';
 }
 </script>
 </body>
@@ -1429,7 +1538,9 @@ async function doRegister(e){
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
-    ok, _, _, _ = _get_session(request)
-    if not ok:
+    logged_in, active, _, _, _ = _get_auth_identity(request)
+    if not logged_in:
         return LOGIN_HTML
+    if not active:
+        return LOCKED_HTML
     return DASHBOARD_HTML
