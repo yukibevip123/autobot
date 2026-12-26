@@ -685,6 +685,19 @@ DASHBOARD_HTML = """<!doctype html>
   <div id="newsBanner"></div>
   <div class="grid" id="kpis"></div>
 
+  <div class="sig" style="padding:10px;margin-bottom:16px">
+    <div class="sig-top" style="margin-bottom:8px">
+      <div style="font-size:13px;font-weight:700">📈 Biểu đồ trực tiếp OANDA:XAUUSD</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap" id="tfBtns">
+        <button class="btn active" data-tf="3" onclick="setTF('3')">M3</button>
+        <button class="btn" data-tf="6" onclick="setTF('6')">M6</button>
+        <button class="btn" data-tf="15" onclick="setTF('15')">M15</button>
+        <button class="btn" data-tf="60" onclick="setTF('60')">H1</button>
+      </div>
+    </div>
+    <div id="tv_chart_wrap" style="height:440px;width:100%;border-radius:8px;overflow:hidden;border:1px solid var(--line)"></div>
+  </div>
+
   <div class="filters">
     <div style="display:flex;gap:6px;flex-wrap:wrap" id="filterBtns">
       <button class="btn active" data-f="ALL" onclick="setFilter('ALL')">Tất cả</button>
@@ -698,9 +711,35 @@ DASHBOARD_HTML = """<!doctype html>
   <div id="list"></div>
 </div>
 
+<script src="https://s3.tradingview.com/tv.js"></script>
 <script>
 let curFilter = 'ALL';
+let curTF = '3';
 let cachedData = null;
+
+function mountChart(tf){
+  const box = document.getElementById('tv_chart_wrap');
+  if(!box || typeof TradingView === 'undefined') return;
+  box.innerHTML = '<div id="tv_chart_inner" style="height:100%;width:100%"></div>';
+  new TradingView.widget({
+    autosize: true,
+    symbol: 'OANDA:XAUUSD',
+    interval: tf,
+    timezone: 'Asia/Ho_Chi_Minh',
+    theme: 'dark',
+    style: '1',
+    locale: 'vi_VN',
+    enable_publishing: false,
+    hide_side_toolbar: false,
+    allow_symbol_change: true,
+    container_id: 'tv_chart_inner'
+  });
+}
+function setTF(tf){
+  curTF = tf;
+  document.querySelectorAll('#tfBtns .btn').forEach(b=>b.classList.toggle('active', b.dataset.tf===tf));
+  mountChart(tf);
+}
 
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function setFilter(f){
@@ -809,6 +848,7 @@ async function loadData(){
     document.getElementById('lastSync').textContent = 'Lỗi tải dữ liệu';
   }
 }
+mountChart(curTF);
 loadData();
 setInterval(loadData, 15000);
 </script>
