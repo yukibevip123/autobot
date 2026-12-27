@@ -85,25 +85,26 @@ class SignalPayload(BaseModel):
     rsi: Optional[float] = None
     atr: Optional[float] = None
     vol_ratio: Optional[float] = None
-    mtf_15m: Optional[int] = None
+    mtf_15m: Optional[int] = None   # 1=up, -1=down, 0=sideway
     mtf_60m: Optional[int] = None
-    ai_pine_pct: Optional[float] = None
+    ai_pine_pct: Optional[float] = None  # % từ biến AI nội bộ của AUTOBOT PRIME
+    # #1 Cấu trúc giá & nến THẬT (hoạt động cả khi chart đang để Heikin Ashi)
     real_close: Optional[float] = None
-    body_ratio: Optional[float] = None
-    upper_wick_ratio: Optional[float] = None
-    lower_wick_ratio: Optional[float] = None
-    atr_ratio: Optional[float] = None
-    ema_dist_atr: Optional[float] = None
-    dist_res_atr: Optional[float] = None
-    dist_sup_atr: Optional[float] = None
-    ema_slope: Optional[int] = None
+    body_ratio: Optional[float] = None        # thân nến / biên độ cả nến (0..1)
+    upper_wick_ratio: Optional[float] = None  # râu trên / biên độ cả nến (0..1)
+    lower_wick_ratio: Optional[float] = None  # râu dưới / biên độ cả nến (0..1)
+    atr_ratio: Optional[float] = None         # ATR / ATR trung bình 50 nến
+    ema_dist_atr: Optional[float] = None      # (giá thật - EMA chậm) / ATR
+    dist_res_atr: Optional[float] = None      # (đỉnh 20 nến thật - giá thật) / ATR
+    dist_sup_atr: Optional[float] = None      # (giá thật - đáy 20 nến thật) / ATR
+    ema_slope: Optional[int] = None           # 1=dốc lên, -1=dốc xuống, 0=đi ngang
     signal_id: Optional[str] = None
 
 
 class OutcomePayload(BaseModel):
     secret: Optional[str] = None
     signal_id: str
-    hit_tp1: bool
+    hit_tp1: bool  # True = thắng TP1, False = chạm SL
 
 
 class LoginPayload(BaseModel):
@@ -169,6 +170,7 @@ def _user_has_active_license(user: dict) -> tuple[bool, Optional[str]]:
 
 
 def _get_auth_identity(request: Request) -> tuple[bool, bool, bool, str, Optional[str]]:
+    """Trả về (logged_in, has_active_access, is_admin, identity, expires_at_iso)."""
     token = request.cookies.get(SESSION_COOKIE)
     raw = _verify_token(token)
     if not raw:
@@ -189,13 +191,13 @@ def _get_auth_identity(request: Request) -> tuple[bool, bool, bool, str, Optiona
 
 class CreateKeyPayload(BaseModel):
     note: str = ""
-    days: int = 30
+    days: int = 30  # 0 = vĩnh viễn, 1 = 1 ngày, 7 = 7 ngày, 30 = 1 tháng...
     custom_key: Optional[str] = None
 
 
 class UpdateKeyPayload(BaseModel):
     key: str
-    action: str
+    action: str  # "toggle" | "extend30" | "delete"
 
 
 def _load_keys() -> dict:
@@ -227,6 +229,7 @@ def _verify_token(token: Optional[str]) -> Optional[str]:
 
 
 def _check_license_key(raw_key: str) -> tuple[bool, bool, str, Optional[str]]:
+    """Trả về (valid, is_admin, message, expires_at_iso)."""
     k = (raw_key or "").strip()
     if not k:
         return False, False, "Vui lòng nhập key.", None
@@ -300,6 +303,7 @@ def _extract_features(sig: dict, hour_vn: float) -> list[float]:
 
 
 def _try_ml_score(sig: dict, hour_vn: float) -> Optional[float]:
+    """Tự động huấn luyện LogisticRegression khi có >= 40 lệnh đã gắn nhãn TP1/SL."""
     outcomes = {o["signal_id"]: 1 if o["hit_tp1"] else 0 for o in _load_jsonl(OUTCOMES_FILE)}
     if len(outcomes) < 40:
         return None
@@ -327,10 +331,13 @@ def _try_ml_score(sig: dict, hour_vn: float) -> Optional[float]:
 
 _NEWS_CACHE: dict = {"ts": 0.0, "events": []}
 NEWS_WINDOW_MIN = 45
-NEWS_CACHE_TTL_SEC = 900
+NEWS_CACHE_TTL_SEC = 900  # 15 phút
 
 
 def check_usd_high_impact_news(now_utc: datetime) -> dict:
+    """Kiểm tra tin đỏ USD trong ±45 phút từ lịch ForexFactory miễn phí (có cache 15 phút)."""
+    import time
+
     now_ts = time.time()
     events = _NEWS_CACHE["events"]
     if now_ts - _NEWS_CACHE["ts"] > NEWS_CACHE_TTL_SEC:
@@ -361,7 +368,7 @@ def check_usd_high_impact_news(now_utc: datetime) -> dict:
                 _NEWS_CACHE["ts"] = now_ts
         except Exception as exc:
             print(f"[NEWS CHECK WARN] {exc}")
-            _NEWS_CACHE["ts"] = now_ts
+            _NEWS_CACHE["ts"] = now_ts  # tránh gọi lặp khi lỗi mạng
 
     nearest = None
     nearest_abs = 10**9
@@ -385,12 +392,14 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
         reasons.append(f"Chấm bằng mô hình ML tự học từ lịch sử ({ml_pct:.1f}%)")
         return ml_pct, "ML", reasons
 
+    # Điểm cơ sở khi chưa đủ 40 lệnh đã gắn nhãn TP1/SL
     score = float(sig.get("ai_pine_pct") or 72.0)
     if sig.get("ai_pine_pct") is not None:
         reasons.append(f"AI nội bộ Pine: {sig['ai_pine_pct']:.1f}%")
     else:
         reasons.append("Mức nền: 72.0% (chưa có đủ 40 lệnh ML)")
 
+    # Khung giờ VN (dựa trên kết quả test M2 Nến thường)
     if 13.5 <= hour_vn < 16.0:
         score -= 6.0
         reasons.append("Khung 13:30–16:00 VN (lịch sử SL cao 35%) -6%")
@@ -398,6 +407,7 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
         score += 2.5
         reasons.append("Khung thanh khoản tốt (20:00–00:00 / 02:00–05:00 VN) +2.5%")
 
+    # Sức mạnh xu hướng ADX & DI
     adx = sig.get("adx")
     if adx is not None:
         if adx >= 25:
@@ -407,6 +417,7 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
             score -= 4.0
             reasons.append(f"ADX yếu ({adx:.1f} < 18) -4%")
 
+    # Đồng thuận đa khung
     side = 1 if sig.get("event") == "BUY" else -1
     if sig.get("mtf_15m") is not None:
         if sig["mtf_15m"] == side:
@@ -424,6 +435,7 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
             score -= 4.0
             reasons.append("Ngược xu hướng H1 -4%")
 
+    # Khối lượng
     vr = sig.get("vol_ratio")
     if vr is not None:
         if vr >= 1.2:
@@ -433,6 +445,7 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
             score -= 2.5
             reasons.append(f"Volume yếu ({vr:.2f}x) -2.5%")
 
+    # #1 Cấu trúc giá & nến THẬT (bắt fakeout / sát cản / đu xa EMA khi dùng Heikin Ashi)
     if sig.get("event") == "BUY":
         uw = sig.get("upper_wick_ratio")
         if uw is not None and uw >= 0.45:
@@ -475,6 +488,7 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
             score -= 3.5
             reasons.append(f"Biến động giật mạnh (ATR {ar:.2f}x TB) -3.5%")
 
+    # #2 Tin đỏ USD
     if news_info and news_info.get("in_window"):
         mins = news_info["minutes_away"]
         when_txt = f"sau {mins} phút" if mins >= 0 else f"đã ra {abs(mins)} phút trước"
@@ -498,17 +512,73 @@ PROMPT_BEAR = (
     "chỉ ra RỦI RO LỚN NHẤT khiến lệnh này dính SL hoặc fakeout (râu nến thật, sát cản, giãn EMA, ATR, volume, giờ xấu, tin đỏ USD)."
 )
 
+def evaluate_hard_vetoes(sig: dict, news_info: Optional[dict] = None) -> list[str]:
+    """LUẬT THÉP (chặn cứng bằng code, AI Agent KHÔNG được phép ghi đè)."""
+    vetoes: list[str] = []
+    ev = str(sig.get("event", "")).upper()
+    side = 1 if ev == "BUY" else (-1 if ev == "SELL" else 0)
+
+    # 1. Cấm đánh tin đỏ USD trong ±45 phút
+    if news_info and news_info.get("in_window"):
+        mins = news_info.get("minutes_away", 0)
+        when_txt = f"sau {mins}p" if mins >= 0 else f"đã ra {abs(mins)}p trước"
+        vetoes.append(f"LUẬT 1 — Tin đỏ USD: {news_info.get('title')} ({when_txt})")
+
+    # 2. Cấm đánh ngược xu hướng M15
+    if side != 0 and sig.get("mtf_15m") is not None and sig.get("mtf_15m") == -side:
+        vetoes.append("LUẬT 2 — Ngược xu hướng khung lớn M15")
+
+    # 3. Cấm vào khi mất xu hướng (ADX quá yếu)
+    adx = sig.get("adx")
+    if adx is not None and adx < 20.0:
+        vetoes.append(f"LUẬT 3 — ADX quá yếu ({adx:.1f} < 20)")
+
+    # 4. Cấm đuổi khi nến thật rút râu ngược chiều >= 50%
+    if ev == "BUY":
+        uw = sig.get("upper_wick_ratio")
+        if uw is not None and uw >= 0.50:
+            vetoes.append(f"LUẬT 4 — Nến thật rút râu trên mạnh ({uw*100:.0f}% >= 50%)")
+    elif ev == "SELL":
+        lw = sig.get("lower_wick_ratio")
+        if lw is not None and lw >= 0.50:
+            vetoes.append(f"LUẬT 4 — Nến thật rút râu dưới mạnh ({lw*100:.0f}% >= 50%)")
+
+    # 5. Cấm mua đỉnh / bán đáy khi giá thật giãn quá xa EMA chậm
+    ed = sig.get("ema_dist_atr")
+    if ed is not None:
+        if ev == "BUY" and ed >= 3.2:
+            vetoes.append(f"LUẬT 5 — Giá giãn quá xa trên EMA chậm (+{ed:.2f} ATR >= 3.2)")
+        elif ev == "SELL" and ed <= -3.2:
+            vetoes.append(f"LUẬT 5 — Giá giãn quá xa dưới EMA chậm ({ed:.2f} ATR <= -3.2)")
+
+    # 6. Cấm đánh khi biến động bất thường (chợ chết hoặc giật bão)
+    ar = sig.get("atr_ratio")
+    if ar is not None:
+        if ar < 0.55:
+            vetoes.append(f"LUẬT 6 — Thị trường quá lặng (ATR {ar:.2f}x < 0.55)")
+        elif ar > 2.50:
+            vetoes.append(f"LUẬT 6 — Biến động giật bão bất thường (ATR {ar:.2f}x > 2.50)")
+
+    # 7. Cấm đánh khi thanh khoản/volume quá cạn
+    vr = sig.get("vol_ratio")
+    if vr is not None and vr < 0.65:
+        vetoes.append(f"LUẬT 7 — Volume quá cạn ({vr:.2f}x < 0.65)")
+
+    return vetoes
+
+
 PROMPT_JUDGE = (
     "Bạn là RISK JUDGE (Trọng tài quản trị rủi ro) của hệ thống multi-agent kiểu TradingAgents "
     "cho AUTOBOT PRIME đánh XAUUSD khung M3/M6 (tín hiệu trên Heikin Ashi).\n"
+    "LUẬT THÉP TỐI THƯỢNG: BẢO TOÀN VỐN LÀ SỐ 1. Bỏ lỡ kèo không mất tiền — duyệt kèo ẩu làm người dùng mất tiền thật.\n"
     "Nhiệm vụ: đọc kỹ dữ liệu định lượng + lập luận BULL AGENT + phản biện BEAR AGENT + tin đỏ USD, "
-    "sau đó ước tính xác suất chạm TP1 trước SL (win_pct từ 5 đến 95) một cách KHÁCH QUAN, KHÔNG thiên vị.\n"
-    "Quy chuẩn từ backtest thực tế:\n"
-    "- Mức nền TP1: 72%–75% khi thuận M15/H1 và cấu trúc nến thật sạch.\n"
+    "sau đó ước tính xác suất chạm TP1 trước SL (win_pct từ 5 đến 95) một cách NGHIÊM KHẮC, KHÁCH QUAN.\n"
+    "Quy chuẩn kỷ luật:\n"
+    "- Mức nền TP1: 72%–75% CHỈ KHI thuận M15/H1 và cấu trúc nến thật sạch.\n"
     "- Khung 13:30–16:00 VN từng có tỷ lệ SL cao (~35%); 20:00–00:00 & 02:00–05:00 VN ổn hơn.\n"
-    "- Phạt nặng nếu: ngược M15/H1, râu nến thật ngược chiều >= 0.45, sát đỉnh/đáy <= 0.35 ATR, |ema_dist_atr| >= 2.8, atr_ratio < 0.65 hoặc > 2.2, vol_ratio < 0.8.\n"
-    "- TIN ĐỎ USD trong ±45 phút (usd_high_news.in_window = true): giảm mạnh win_pct, ưu tiên BỎ QUA/CÂN NHẮC.\n"
-    "- Không thổi phồng % thắng (tránh cho > 85% nếu còn điểm yếu từ Bear Agent).\n"
+    "- Phạt nặng nếu: ngược H1, râu nến thật ngược chiều >= 0.40, sát đỉnh/đáy <= 0.35 ATR, |ema_dist_atr| >= 2.8, atr_ratio < 0.65 hoặc > 2.2, vol_ratio < 0.8.\n"
+    "- Nếu Bear Agent chỉ ra rủi ro cấu trúc rõ ràng mà Bull Agent không bác bỏ được bằng số liệu -> BẮT BUỘC hạ win_pct < 74%.\n"
+    "- Cấm thổi phồng % thắng (tối đa hiếm khi vượt 82% nếu còn bất kỳ cảnh báo nào).\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
     '{"win_pct": 74.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull và Bear"}'
 )
@@ -542,6 +612,7 @@ def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optio
 
 
 def multi_agent_score(sig: dict, base_score: float, now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
+    """Chạy Bull vs Bear song song rồi qua Risk Judge (kiến trúc rút gọn kiểu TradingAgents)."""
     if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
         return None
 
@@ -577,12 +648,14 @@ def multi_agent_score(sig: dict, base_score: float, now_vn: datetime, news_info:
     }
     market_json = json.dumps(payload_dict, ensure_ascii=False)
 
+    # Bước 1: Bull & Bear tranh luận song song
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_bull = pool.submit(_call_llm, PROMPT_BULL, market_json, 15)
         f_bear = pool.submit(_call_llm, PROMPT_BEAR, market_json, 15)
         bull_arg = f_bull.result() or "Không có dữ liệu phản hồi từ Bull Agent."
         bear_arg = f_bear.result() or "Không có dữ liệu phản hồi từ Bear Agent."
 
+    # Bước 2: Risk Judge tổng hợp & chốt điểm khách quan
     judge_input = json.dumps(
         {
             "market_data": payload_dict,
@@ -598,8 +671,13 @@ def multi_agent_score(sig: dict, base_score: float, now_vn: datetime, news_info:
         if content.startswith("```"):
             content = content.strip("`").replace("json\n", "", 1).strip()
         parsed = json.loads(content)
-        win_pct = max(5.0, min(95.0, round(float(parsed["win_pct"]), 1)))
+        raw_win_pct = max(5.0, min(95.0, round(float(parsed["win_pct"]), 1)))
+        # LUẬT 8: Khóa trần chống AI ảo giác/tự nâng điểm quá +4% so với điểm định lượng gốc
+        max_allowed = min(95.0, round(base_score + 4.0, 1))
+        win_pct = min(raw_win_pct, max_allowed)
         reason = str(parsed.get("reason", "")).strip()
+        if raw_win_pct > max_allowed:
+            reason = f"{reason} [Khóa trần chống thổi điểm: {raw_win_pct:.1f}%→{win_pct:.1f}%]".strip()
         decision = "VÀO LỆNH" if win_pct >= MIN_ENTER_PCT else ("CÂN NHẮC" if win_pct >= MIN_WATCH_PCT else "BỎ QUA")
         return {
             "win_pct": win_pct,
@@ -685,26 +763,38 @@ def webhook(payload: SignalPayload):
     now_utc = datetime.now(timezone.utc)
     news_info = check_usd_high_impact_news(now_utc)
     score, engine, reasons = score_signal(sig, now_vn, news_info)
-    ma_res = multi_agent_score(sig, score, now_vn, news_info)
+    vetoes = evaluate_hard_vetoes(sig, news_info)
+
     note = ""
     bull_txt = ""
     bear_txt = ""
     judge_txt = ""
-    if ma_res is not None:
-        score = ma_res["win_pct"]
-        decision = ma_res["decision"]
-        bull_txt = ma_res["bull"]
-        bear_txt = ma_res["bear"]
-        judge_txt = ma_res["reason"]
-        engine = f"{engine}+AGENTS"
+    ma_res = None
+
+    if vetoes:
+        # Chặn cứng bằng LUẬT THÉP: không cho AI Agent ghi đè kèo nguy hiểm
+        score = min(score, 55.0)
+        decision = "BỎ QUA"
+        engine = f"{engine}+VETO"
+        judge_txt = "CHẶN CỨNG BỞI LUẬT THÉP — KHÔNG VÀO LỆNH."
+        reasons = [f"🛡️ {v}" for v in vetoes] + reasons
     else:
-        if score >= MIN_ENTER_PCT:
-            decision = "VÀO LỆNH"
-        elif score >= MIN_WATCH_PCT:
-            decision = "CÂN NHẮC"
+        ma_res = multi_agent_score(sig, score, now_vn, news_info)
+        if ma_res is not None:
+            score = ma_res["win_pct"]
+            decision = ma_res["decision"]
+            bull_txt = ma_res["bull"]
+            bear_txt = ma_res["bear"]
+            judge_txt = ma_res["reason"]
+            engine = f"{engine}+AGENTS"
         else:
-            decision = "BỎ QUA"
-        note = gemini_comment(sig, score, decision, reasons)
+            # FAIL-CLOSED: Khi 3-Agent AI lỗi/timeout, không tự động duyệt "VÀO LỆNH"
+            if score >= MIN_WATCH_PCT:
+                decision = "CÂN NHẮC"
+                reasons.append("🛡️ LUẬT 8 (Fail-Closed) — 3-Agent AI lỗi/timeout, hạ về CÂN NHẮC")
+            else:
+                decision = "BỎ QUA"
+            note = gemini_comment(sig, score, decision, reasons)
 
     badge = "🟢" if decision == "VÀO LỆNH" else ("🟡" if decision == "CÂN NHẮC" else "🔴")
     sig.update({
@@ -1199,16 +1289,20 @@ function setFilter(f){
   render();
 }
 async function logout(){
-  await fetch('/api/auth/logout', {method:'POST'});
+  await fetch('/api/auth/logout',{method:'POST'});
   location.reload();
 }
 async function redeemKey(){
-  const k = prompt('Nhập License Key (vd: ABP-XXXXXXXX):');
-  if(!k || !k.trim()) return;
-  const r = await fetch('/api/auth/redeem-key', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({key:k.trim()})});
+  const k = (prompt('Nhập License Key để kích hoạt / gia hạn:')||'').trim();
+  if(!k) return;
+  const r = await fetch('/api/auth/redeem-key',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({key:k})
+  });
   const d = await r.json().catch(()=>({}));
-  if(!r.ok){ alert(d.detail || 'Key không hợp lệ.'); return; }
-  alert('Kích hoạt Key thành công!');
+  if(!r.ok){alert(d.detail||'Key không hợp lệ.');return;}
+  alert('Kích hoạt thành công!' + (d.expires_at ? ' HSD: ' + d.expires_at.slice(0,16).replace('T',' ') + ' VN' : ' (Vĩnh viễn)'));
   location.reload();
 }
 function toggleAdmin(){
@@ -1217,57 +1311,47 @@ function toggleAdmin(){
   p.style.display = show ? 'block' : 'none';
   if(show) loadKeys();
 }
-function copyKey(k){
-  if(navigator.clipboard) navigator.clipboard.writeText(k).then(()=>alert('Đã copy key: '+k)).catch(()=>prompt('Copy key:', k));
-  else prompt('Copy key:', k);
-}
 async function createKey(days){
-  const noteEl = document.getElementById('keyNote');
-  const note = (noteEl ? noteEl.value : '').trim();
+  const note = document.getElementById('keyNote').value.trim();
   const r = await fetch('/api/admin/keys',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({note, days})
   });
-  const d = await r.json().catch(()=>({}));
-  if(!r.ok){alert(d.detail || 'Lỗi tạo key');return;}
-  if(noteEl) noteEl.value = '';
-  copyKey(d.key);
-  await loadKeys();
+  const d = await r.json();
+  if(!r.ok){alert(d.detail||'Lỗi tạo key');return;}
+  document.getElementById('keyNote').value = '';
+  try{await navigator.clipboard.writeText(d.key);}catch(e){}
+  alert('Đã tạo & copy key: ' + d.key + (d.expires_at ? '\nHết hạn: ' + d.expires_at.slice(0,16).replace('T',' ') : '\nThời hạn: Vĩnh viễn'));
+  loadKeys();
 }
 async function updateKey(key, action){
   if(action==='delete' && !confirm('Xóa key '+key+'?')) return;
-  const r = await fetch('/api/admin/keys/update',{
+  await fetch('/api/admin/keys/update',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({key, action})
   });
-  if(!r.ok){alert('Lỗi cập nhật key');return;}
-  await loadKeys();
+  loadKeys();
+}
+async function copyKey(k){
+  try{await navigator.clipboard.writeText(k);alert('Đã copy: '+k);}catch(e){prompt('Copy key:',k);}
 }
 async function loadKeys(){
-  const box = document.getElementById('keyList');
-  if(!box) return;
   const r = await fetch('/api/admin/keys');
-  if(!r.ok){box.innerHTML='Không tải được danh sách key.';return;}
+  if(!r.ok) return;
   const d = await r.json();
-  const keys = d.keys || [];
-  if(!keys.length){box.innerHTML='<span class="sub">Chưa có key nào. Nhấn nút phía trên để tạo key mới.</span>';return;}
-  box.innerHTML = keys.map(k => {
-    const stBadge = k.disabled
-      ? '<span class="pill skip">ĐÃ KHÓA</span>'
-      : (k.expired ? '<span class="pill watch">HẾT HẠN</span>' : '<span class="pill enter">HOẠT ĐỘNG</span>');
-    const expTxt = k.expires_at ? new Date(k.expires_at).toLocaleString('vi-VN') : 'Vĩnh viễn';
-    return `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:6px">
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-        <code style="color:var(--blue);font-weight:700">${esc(k.key)}</code>
-        ${stBadge}
-        <span class="sub">${esc(k.note||'Không ghi chú')} · HSD: ${esc(expTxt)}</span>
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" onclick="copyKey('${esc(k.key)}')">📋 Copy</button>
+  const box = document.getElementById('keyList');
+  if(!d.keys.length){box.innerHTML='Chưa có key nào. Bấm nút "+ 1 ngày / + 1 tháng" ở trên để tạo.';return;}
+  box.innerHTML = d.keys.map(k => {
+    const expTxt = k.expires_at ? k.expires_at.slice(0,16).replace('T',' ') + ' VN' : 'Vĩnh viễn';
+    const stBadge = k.disabled ? '<span class="pill skip">Đã khóa</span>' : (k.expired ? '<span class="pill watch">Hết hạn</span>' : '<span class="pill enter">Hoạt động</span>');
+    return `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-top:6px;background:var(--card2)">
+      <div><code style="color:#7dd3fc;font-size:13px">${esc(k.key)}</code> ${stBadge} <span class="sub">· ${esc(k.note||'Không ghi chú')} · HSD: ${esc(expTxt)}</span></div>
+      <div style="display:flex;gap:6px">
+        <button class="btn" onclick="copyKey('${esc(k.key)}')">Copy</button>
         <button class="btn" onclick="updateKey('${esc(k.key)}','extend30')">+30 ngày</button>
-        <button class="btn" onclick="updateKey('${esc(k.key)}','toggle')">${k.disabled?'Mở khóa':'Khóa'}</button>
+        <button class="btn" onclick="updateKey('${esc(k.key)}','toggle')">${k.disabled?'Mở':'Khóa'}</button>
         <button class="btn btn-sl" onclick="updateKey('${esc(k.key)}','delete')">Xóa</button>
       </div>
     </div>`;
@@ -1277,22 +1361,19 @@ async function markOutcome(id, hitTp1){
   const r = await fetch('/outcome',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({signal_id:id, hit_tp1:hitTp1})
+    body:JSON.stringify({secret:'', signal_id:id, hit_tp1:hitTp1})
   });
-  if(!r.ok){alert('Lỗi ('+r.status+'): chỉ Admin mới được chấm kết quả');return;}
+  if(!r.ok){alert('Chỉ Admin mới chấm được kết quả TP1 / SL');return;}
   await loadData();
 }
 function render(){
   if(!cachedData) return;
   const st = cachedData.stats;
   const nw = cachedData.news || {};
-  const expLabel = cachedData.is_admin
-    ? 'Admin'
-    : (cachedData.expires_at ? ('HSD: ' + new Date(cachedData.expires_at).toLocaleString('vi-VN') + ' VN') : 'Key vĩnh viễn');
+  const expLabel = cachedData.is_admin ? 'Admin' : (cachedData.expires_at ? 'HSD: ' + cachedData.expires_at.slice(0,16).replace('T',' ') + ' VN' : 'Key vĩnh viễn');
+  document.getElementById('adminBtn').style.display = cachedData.is_admin ? 'inline-block' : 'none';
   document.getElementById('subtitle').textContent =
     `Model: ${cachedData.model} · Engine: ${st.ml_ready ? 'ML+AGENTS' : 'HEURISTIC+AGENTS'} · ${expLabel}`;
-  const ab = document.getElementById('adminBtn');
-  if(ab) ab.style.display = cachedData.is_admin ? '' : 'none';
   const nb = document.getElementById('newsBanner');
   if(nw.in_window){
     const w = nw.minutes_away>=0 ? `sau ${nw.minutes_away} phút` : `đã ra ${Math.abs(nw.minutes_away)} phút trước`;
