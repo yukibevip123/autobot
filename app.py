@@ -1268,6 +1268,7 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="sig-top" style="margin-bottom:8px">
       <div style="font-size:13px;font-weight:700">📈 Biểu đồ trực tiếp OANDA:XAUUSD</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap" id="tfBtns">
+        <button class="btn" data-tf="2" onclick="setTF('2')">M2</button>
         <button class="btn active" data-tf="3" onclick="setTF('3')">M3</button>
         <button class="btn" data-tf="6" onclick="setTF('6')">M6</button>
         <button class="btn" data-tf="15" onclick="setTF('15')">M15</button>
