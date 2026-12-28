@@ -400,10 +400,10 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
     else:
         reasons.append("Mức nền: 72.0% (chưa có đủ 40 lệnh ML)")
 
-    # Khung giờ VN (dựa trên kết quả test M2 Nến thường)
+    # Khung giờ VN (chỉ nhắc nhẹ ở 13:30–16:00, không bóp nghẹt sóng trend A+)
     if 13.5 <= hour_vn < 16.0:
-        score -= 6.0
-        reasons.append("Khung 13:30–16:00 VN (lịch sử SL cao 35%) -6%")
+        score -= 2.0
+        reasons.append("Khung 13:30–16:00 VN (cẩn trọng biến động đầu phiên Âu) -2%")
     elif hour_vn >= 20.0 or (2.0 <= hour_vn < 5.0):
         score += 2.5
         reasons.append("Khung thanh khoản tốt (20:00–00:00 / 02:00–05:00 VN) +2.5%")
@@ -457,9 +457,9 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
             score -= 3.5
             reasons.append(f"MUA sát đỉnh gần nhất ({dr:.2f} ATR) -3.5%")
         ed = sig.get("ema_dist_atr")
-        if ed is not None and ed >= 2.8:
-            score -= 3.0
-            reasons.append(f"Giá thật giãn xa EMA chậm (+{ed:.1f} ATR) -3%")
+        if ed is not None and ed >= 3.8:
+            score -= 1.5
+            reasons.append(f"Giá thật giãn khá xa EMA chậm (+{ed:.1f} ATR) -1.5%")
         if sig.get("ema_slope") == 1:
             score += 1.5
             reasons.append("EMA chậm dốc lên +1.5%")
@@ -473,9 +473,9 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
             score -= 3.5
             reasons.append(f"BÁN sát đáy gần nhất ({ds:.2f} ATR) -3.5%")
         ed = sig.get("ema_dist_atr")
-        if ed is not None and ed <= -2.8:
-            score -= 3.0
-            reasons.append(f"Giá thật giãn xa dưới EMA chậm ({ed:.1f} ATR) -3%")
+        if ed is not None and ed <= -3.8:
+            score -= 1.5
+            reasons.append(f"Giá thật giãn khá xa dưới EMA chậm ({ed:.1f} ATR) -1.5%")
         if sig.get("ema_slope") == -1:
             score += 1.5
             reasons.append("EMA chậm dốc xuống +1.5%")
@@ -531,41 +531,41 @@ def evaluate_hard_vetoes(sig: dict, news_info: Optional[dict] = None) -> list[st
 
     # 3. Cấm vào khi mất xu hướng (ADX quá yếu)
     adx = sig.get("adx")
-    if adx is not None and adx < 20.0:
-        vetoes.append(f"LUẬT 3 — ADX quá yếu ({adx:.1f} < 20)")
+    if adx is not None and adx < 18.0:
+        vetoes.append(f"LUẬT 3 — ADX quá yếu ({adx:.1f} < 18)")
 
-    # 4. Cấm đuổi khi nến thật rút râu ngược chiều >= 50%
+    # 4. Cấm đuổi khi nến thật rút râu ngược chiều cực mạnh >= 60%
     if ev == "BUY":
         uw = sig.get("upper_wick_ratio")
-        if uw is not None and uw >= 0.50:
-            vetoes.append(f"LUẬT 4 — Nến thật rút râu trên mạnh ({uw*100:.0f}% >= 50%)")
+        if uw is not None and uw >= 0.60:
+            vetoes.append(f"LUẬT 4 — Nến thật rút râu trên mạnh ({uw*100:.0f}% >= 60%)")
     elif ev == "SELL":
         lw = sig.get("lower_wick_ratio")
-        if lw is not None and lw >= 0.50:
-            vetoes.append(f"LUẬT 4 — Nến thật rút râu dưới mạnh ({lw*100:.0f}% >= 50%)")
+        if lw is not None and lw >= 0.60:
+            vetoes.append(f"LUẬT 4 — Nến thật rút râu dưới mạnh ({lw*100:.0f}% >= 60%)")
 
-    # 5. Cấm mua đỉnh / bán đáy khi giá thật giãn quá xa EMA chậm
+    # 5. Cấm mua đỉnh / bán đáy khi giá thật giãn cực đoan khỏi EMA chậm (>= 4.5 ATR)
     ed = sig.get("ema_dist_atr")
     if ed is not None:
-        if ev == "BUY" and ed >= 3.2:
-            vetoes.append(f"LUẬT 5 — Giá giãn quá xa trên EMA chậm (+{ed:.2f} ATR >= 3.2)")
-        elif ev == "SELL" and ed <= -3.2:
-            vetoes.append(f"LUẬT 5 — Giá giãn quá xa dưới EMA chậm ({ed:.2f} ATR <= -3.2)")
+        if ev == "BUY" and ed >= 4.5:
+            vetoes.append(f"LUẬT 5 — Giá giãn cực đoan trên EMA chậm (+{ed:.2f} ATR >= 4.5)")
+        elif ev == "SELL" and ed <= -4.5:
+            vetoes.append(f"LUẬT 5 — Giá giãn cực đoan dưới EMA chậm ({ed:.2f} ATR <= -4.5)")
 
     # 6. Cấm đánh khi biến động bất thường (chợ chết hoặc giật bão)
     ar = sig.get("atr_ratio")
     if ar is not None:
-        if ar < 0.55:
-            vetoes.append(f"LUẬT 6 — Thị trường quá lặng (ATR {ar:.2f}x < 0.55)")
-        elif ar > 2.50:
-            vetoes.append(f"LUẬT 6 — Biến động giật bão bất thường (ATR {ar:.2f}x > 2.50)")
+        if ar < 0.50:
+            vetoes.append(f"LUẬT 6 — Thị trường quá lặng (ATR {ar:.2f}x < 0.50)")
+        elif ar > 2.80:
+            vetoes.append(f"LUẬT 6 — Biến động giật bão bất thường (ATR {ar:.2f}x > 2.80)")
 
     # 7. Cấm đánh khi thanh khoản/volume quá cạn
     vr = sig.get("vol_ratio")
-    if vr is not None and vr < 0.65:
-        vetoes.append(f"LUẬT 7 — Volume quá cạn ({vr:.2f}x < 0.65)")
+    if vr is not None and vr < 0.55:
+        vetoes.append(f"LUẬT 7 — Volume quá cạn ({vr:.2f}x < 0.55)")
 
-    # 8. CHỐT CHẶN CHỐNG TRÔI GIÁ HEIKIN ASHI (cấm đu khi giá thật đã chạy mất)
+    # 8. CHỐT CHẶN CHỐNG TRÔI GIÁ HEIKIN ASHI (cân bằng cho vàng ~3,600)
     entry = sig.get("entry")
     real_c = sig.get("real_close")
     tp1 = sig.get("tp1")
@@ -573,11 +573,11 @@ def evaluate_hard_vetoes(sig: dict, news_info: Optional[dict] = None) -> list[st
     if side != 0 and entry is not None and real_c is not None:
         slip = (float(real_c) - float(entry)) * side
         tp1_dist = abs(float(tp1) - float(entry)) if tp1 is not None else 0.0
-        if slip >= 2.0:
-            vetoes.append(f"LUẬT 8 — ĐÃ TRÔI GIÁ (+${slip:.2f} vượt $2.00 khỏi Entry) — CẤM ĐU")
-        elif tp1_dist > 0 and slip >= 0.40 * tp1_dist:
+        if slip >= 3.0:
+            vetoes.append(f"LUẬT 8 — ĐÃ TRÔI GIÁ (+${slip:.2f} vượt $3.00 khỏi Entry) — CẤM ĐU")
+        elif tp1_dist > 0 and slip >= 0.55 * tp1_dist:
             vetoes.append(f"LUẬT 8 — Giá đã chạy mất {(slip / tp1_dist) * 100:.0f}% quãng đường TP1 — CẤM ĐU")
-        elif atr is not None and tp1_dist > 0 and tp1_dist < 0.8 * float(atr):
+        elif atr is not None and tp1_dist > 0 and tp1_dist < 0.65 * float(atr):
             vetoes.append(f"LUẬT 8 — TP1 (${tp1_dist:.2f}) quá hẹp so với ATR (${float(atr):.2f}) — dễ trôi/quét")
 
     return vetoes
@@ -591,8 +591,8 @@ PROMPT_JUDGE = (
     "sau đó ước tính xác suất chạm TP1 trước SL (win_pct từ 5 đến 95) một cách NGHIÊM KHẮC, KHÁCH QUAN.\n"
     "Quy chuẩn kỷ luật:\n"
     "- Mức nền TP1: 72%–75% CHỈ KHI thuận M15/H1 và cấu trúc nến thật sạch.\n"
-    "- Khung 13:30–16:00 VN từng có tỷ lệ SL cao (~35%); 20:00–00:00 & 02:00–05:00 VN ổn hơn.\n"
-    "- Phạt nặng nếu: ngược H1, râu nến thật ngược chiều >= 0.40, sát đỉnh/đáy <= 0.35 ATR, |ema_dist_atr| >= 2.8, atr_ratio < 0.65 hoặc > 2.2, vol_ratio < 0.8.\n"
+    "- Khung 13:30–16:00 VN có biến động đầu phiên Âu (chỉ lưu ý nhẹ, không tự động loại bỏ nếu M15/H1 & ADX đẹp).\n"
+    "- Phạt nặng nếu: ngược H1, râu nến thật ngược chiều >= 0.50, sát đỉnh/đáy <= 0.35 ATR, |ema_dist_atr| >= 3.8, atr_ratio < 0.55 hoặc > 2.5, vol_ratio < 0.65.\n"
     "- Nếu Bear Agent chỉ ra rủi ro cấu trúc rõ ràng mà Bull Agent không bác bỏ được bằng số liệu -> BẮT BUỘC hạ win_pct < 74%.\n"
     "- Cấm thổi phồng % thắng (tối đa hiếm khi vượt 82% nếu còn bất kỳ cảnh báo nào).\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
