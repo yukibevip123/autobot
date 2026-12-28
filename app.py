@@ -1347,7 +1347,7 @@ async function createKey(days){
   if(!r.ok){alert(d.detail||'Lỗi tạo key');return;}
   document.getElementById('keyNote').value = '';
   try{await navigator.clipboard.writeText(d.key);}catch(e){}
-  alert('Đã tạo & copy key: ' + d.key + (d.expires_at ? '\nHết hạn: ' + d.expires_at.slice(0,16).replace('T',' ') : '\nThời hạn: Vĩnh viễn'));
+  alert('Đã tạo & copy key: ' + d.key + (d.expires_at ? ' | Hết hạn: ' + d.expires_at.slice(0,16).replace('T',' ') : ' | Thời hạn: Vĩnh viễn'));
   loadKeys();
 }
 async function updateKey(key, action){
