@@ -1223,6 +1223,7 @@ DASHBOARD_HTML = """<!doctype html>
       </div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a class="btn" href="/chart" style="text-decoration:none;border-color:#f5c54288;color:#f5c542">📊 Nến thường</a>
       <button class="btn" id="redeemBtn" style="border-color:#38bdf866;color:#7dd3fc" onclick="redeemKey()">🔑 Nhập Key</button>
       <button class="btn" id="adminBtn" style="display:none;border-color:#a855f766;color:#d8b4fe" onclick="toggleAdmin()">⚙️ Quản lý Key</button>
       <button class="btn" onclick="loadData()">↻ Làm mới</button>
@@ -1640,6 +1641,403 @@ async function redeem(e){
 </body>
 </html>
 """
+
+
+# ─── BIỂU ĐỒ NẾN THƯỜNG REALTIME (/chart): ƯU TIÊN MT5, DỰ PHÒNG PAXGUSDT ─────
+_MT5_CANDLES: dict[str, dict] = {}
+MT5_FEED_STALE_SEC = 90
+
+
+class CandleBar(BaseModel):
+    time: int
+    open: float
+    high: float
+    low: float
+    close: float
+
+
+class CandleUploadPayload(BaseModel):
+    secret: Optional[str] = None
+    symbol: str = "XAUUSD"
+    tf: str = "3"
+    candles: list[CandleBar]
+
+
+@app.post("/api/candles")
+def upload_candles(payload: CandleUploadPayload):
+    _check_secret(payload.secret)
+    tf = str(payload.tf).strip()
+    bars = sorted(
+        [{"time": int(c.time), "open": float(c.open), "high": float(c.high), "low": float(c.low), "close": float(c.close)} for c in payload.candles],
+        key=lambda x: x["time"],
+    )
+    # Loại trùng timestamp nếu có
+    dedup = []
+    for b in bars:
+        if dedup and dedup[-1]["time"] == b["time"]:
+            dedup[-1] = b
+        else:
+            dedup.append(b)
+    _MT5_CANDLES[tf] = {
+        "updated_at": time.time(),
+        "symbol": payload.symbol,
+        "candles": dedup[-300:],
+    }
+    return {"ok": True, "tf": tf, "count": len(_MT5_CANDLES[tf]["candles"])}
+
+
+@app.get("/api/candles")
+def get_candles(request: Request, tf: str = "3"):
+    ok, _, _, _ = _get_session(request)
+    if not ok:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    entry = _MT5_CANDLES.get(str(tf).strip())
+    if entry and (time.time() - entry["updated_at"]) <= MT5_FEED_STALE_SEC and entry["candles"]:
+        return {
+            "source": "mt5",
+            "symbol": entry["symbol"],
+            "age_sec": round(time.time() - entry["updated_at"], 1),
+            "candles": entry["candles"],
+        }
+    return {"source": "none", "symbol": "PAXGUSDT", "age_sec": None, "candles": []}
+
+
+CHART_HTML = r"""<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/>
+<title>AUTOBOT PRIME · Biểu đồ Nến Thường Realtime</title>
+<style>
+  :root{--bg:#0b0d12;--card:#12161f;--line:#262d3d;--txt:#f1f5f9;--muted:#94a3b8;--gold:#f5c542;--green:#22c55e;--red:#ef4444;--blue:#38bdf8}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .app{display:flex;flex-direction:column;height:100vh;max-width:1280px;margin:0 auto}
+  .topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#0e121a;border-bottom:1px solid var(--line)}
+  .sym{display:flex;align-items:center;gap:8px}
+  .coin{width:28px;height:28px;border-radius:50%;border:1.5px solid var(--gold);color:var(--gold);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:11px;background:#1a170c}
+  .price{font-size:20px;font-weight:800;letter-spacing:.3px;font-variant-numeric:tabular-nums}
+  .src{font-size:11px;padding:3px 8px;border-radius:999px;font-weight:700;border:1px solid var(--line)}
+  .src.mt5{color:#4ade80;border-color:#22c55e55;background:#22c55e18}
+  .src.paxg{color:var(--gold);border-color:#f5c54255;background:#f5c54218}
+  .ohlc{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .tbar{display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;background:#0c0f16;border-bottom:1px solid var(--line);align-items:center}
+  .btn{background:#151a24;border:1px solid #2b3345;color:#cbd5e1;padding:6px 12px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;text-decoration:none}
+  .btn.tf.active{background:linear-gradient(180deg,#ffd55c,#d99e14);color:#111;border-color:#ffd55c}
+  .btn.tog.on{border-color:#f5c54288;color:#ffd55c;background:#f5c54214}
+  .spacer{flex:1}
+  #chartWrap{position:relative;flex:1;min-height:360px;width:100%;background:var(--bg)}
+  #chart{position:absolute;inset:0}
+  .sigbar{padding:10px 12px;background:#0e121a;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+  .lvls{display:flex;gap:6px;flex-wrap:wrap;font-size:12px;font-variant-numeric:tabular-nums}
+  .chip{padding:4px 8px;border-radius:6px;font-weight:700;background:#151a24;border:1px solid var(--line)}
+  .chip.entry{color:var(--blue);border-color:#38bdf855}
+  .chip.sl{color:#f87171;border-color:#ef444455}
+  .chip.tp{color:#4ade80;border-color:#22c55e55}
+  .muted{font-size:11px;color:var(--muted)}
+  .dec{font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px}
+  .dec.enter{background:#22c55e22;color:#4ade80;border:1px solid #22c55e66}
+  .dec.watch{background:#f59e0b22;color:#fbbf24;border:1px solid #f59e0b66}
+  .dec.skip{background:#ef444422;color:#f87171;border:1px solid #ef444466}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="sym">
+      <div class="coin">Au</div>
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <b id="symName" style="font-size:14px">XAUUSD</b>
+          <span class="price" id="livePrice">--</span>
+          <span class="src paxg" id="srcBadge">● Đang tải...</span>
+        </div>
+        <div class="ohlc" id="ohlcBar">H: --  L: --  O: --  C: --</div>
+      </div>
+    </div>
+    <div style="display:flex;gap:6px">
+      <a class="btn" href="/">← Dashboard</a>
+    </div>
+  </div>
+
+  <div class="tbar">
+    <button class="btn tf" data-tf="1" onclick="switchTF('1')">M1</button>
+    <button class="btn tf active" data-tf="3" onclick="switchTF('3')">M3</button>
+    <button class="btn tf" data-tf="5" onclick="switchTF('5')">M5</button>
+    <button class="btn tf" data-tf="15" onclick="switchTF('15')">M15</button>
+    <button class="btn tf" data-tf="60" onclick="switchTF('60')">H1</button>
+    <div class="spacer"></div>
+    <button class="btn tog on" id="btnEma" onclick="toggleEMA()">✓ EMA 9/21</button>
+    <button class="btn tog on" id="btnLvl" onclick="toggleLevels()">✓ ENTRY / SL / TP</button>
+  </div>
+
+  <div id="chartWrap"><div id="chart"></div></div>
+
+  <div class="sigbar" id="sigBar">
+    <span class="muted">Đang tải tín hiệu gần nhất từ AUTOBOT PRIME AI...</span>
+  </div>
+</div>
+
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+const TF_MAP = {'1':'1m','3':'3m','5':'5m','15':'15m','60':'1h'};
+let curTF = '3';
+let curSource = 'none';
+let showEMA = true;
+let showLevels = true;
+let ws = null;
+let mt5Timer = null;
+let lastCandles = [];
+let priceLines = [];
+let latestSignal = null;
+
+const el = document.getElementById('chart');
+const chart = LightweightCharts.createChart(el, {
+  layout: { background: { color: '#0b0d12' }, textColor: '#cbd5e1', fontSize: 11 },
+  grid: { vertLines: { color: '#181e2a' }, horzLines: { color: '#181e2a' } },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  rightPriceScale: { borderColor: '#262d3d' },
+  timeScale: { borderColor: '#262d3d', timeVisible: true, secondsVisible: false },
+  localization: { locale: 'vi-VN' },
+});
+const candleSeries = chart.addCandlestickSeries({
+  upColor: '#22c55e', downColor: '#ef4444',
+  borderUpColor: '#22c55e', borderDownColor: '#ef4444',
+  wickUpColor: '#22c55e', wickDownColor: '#ef4444',
+  priceFormat: { type: 'price', precision: 2, minMove: 0.01 }
+});
+const emaFastSeries = chart.addLineSeries({ color: '#38bdf8', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+const emaSlowSeries = chart.addLineSeries({ color: '#f5c542', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+
+function resizeChart(){
+  const w = document.getElementById('chartWrap');
+  chart.applyOptions({ width: w.clientWidth, height: w.clientHeight });
+}
+window.addEventListener('resize', resizeChart);
+setTimeout(resizeChart, 50);
+
+function calcEMA(bars, period){
+  if(!bars.length) return [];
+  const k = 2 / (period + 1);
+  let e = bars[0].close;
+  return bars.map((b, i) => {
+    e = i === 0 ? b.close : (b.close * k + e * (1 - k));
+    return { time: b.time, value: Number(e.toFixed(2)) };
+  });
+}
+
+function updateOverlays(){
+  if(showEMA && lastCandles.length){
+    emaFastSeries.setData(calcEMA(lastCandles, 9));
+    emaSlowSeries.setData(calcEMA(lastCandles, 21));
+  } else {
+    emaFastSeries.setData([]);
+    emaSlowSeries.setData([]);
+  }
+}
+
+function updateHeader(bar){
+  if(!bar) return;
+  document.getElementById('livePrice').textContent = Number(bar.close).toFixed(2);
+  document.getElementById('livePrice').style.color = bar.close >= bar.open ? '#4ade80' : '#f87171';
+  document.getElementById('ohlcBar').textContent =
+    'O: ' + bar.open.toFixed(2) + '  H: ' + bar.high.toFixed(2) + '  L: ' + bar.low.toFixed(2) + '  C: ' + bar.close.toFixed(2);
+}
+
+function setSourceBadge(src, symbol){
+  curSource = src;
+  const b = document.getElementById('srcBadge');
+  const s = document.getElementById('symName');
+  if(src === 'mt5'){
+    b.className = 'src mt5';
+    b.textContent = '● MT5 LIVE (Giá thật)';
+    s.textContent = symbol || 'XAUUSD';
+  } else {
+    b.className = 'src paxg';
+    b.textContent = '● PAXGUSDT (Dự phòng 24/7)';
+    s.textContent = 'XAUUSD ≈ PAXG';
+  }
+}
+
+function clearPriceLines(){
+  priceLines.forEach(pl => { try{ candleSeries.removePriceLine(pl); }catch(e){} });
+  priceLines = [];
+}
+
+function drawSignalLevels(sig){
+  clearPriceLines();
+  if(!showLevels || !sig) return;
+  const defs = [
+    { p: sig.sl,    t: 'SL',            c: '#ef4444', st: LightweightCharts.LineStyle.Solid,  w: 2 },
+    { p: sig.entry, t: 'ENTRY ' + (sig.event||''), c: '#38bdf8', st: LightweightCharts.LineStyle.Solid, w: 2 },
+    { p: sig.tp1,   t: 'TP1',           c: '#22c55e', st: LightweightCharts.LineStyle.Dashed, w: 1 },
+    { p: sig.tp2,   t: 'TP2',           c: '#10b981', st: LightweightCharts.LineStyle.Dashed, w: 1 },
+    { p: sig.tp3,   t: 'TP3',           c: '#4ade80', st: LightweightCharts.LineStyle.Solid,  w: 2 },
+  ];
+  defs.forEach(d => {
+    if(d.p == null || isNaN(Number(d.p))) return;
+    const pl = candleSeries.createPriceLine({
+      price: Number(d.p), color: d.c, lineWidth: d.w, lineStyle: d.st,
+      axisLabelVisible: true, title: d.t
+    });
+    priceLines.push(pl);
+  });
+}
+
+function stopFeeds(){
+  if(ws){ try{ ws.close(); }catch(e){} ws = null; }
+  if(mt5Timer){ clearInterval(mt5Timer); mt5Timer = null; }
+}
+
+async function startBinanceFallback(tf){
+  const iv = TF_MAP[tf] || '3m';
+  try{
+    const r = await fetch('https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=' + iv + '&limit=200');
+    const raw = await r.json();
+    const bars = raw.map(k => ({
+      time: Math.floor(k[0] / 1000) + 7 * 3600,
+      open: parseFloat(k[1]), high: parseFloat(k[2]),
+      low: parseFloat(k[3]),  close: parseFloat(k[4])
+    }));
+    lastCandles = bars;
+    candleSeries.setData(bars);
+    updateOverlays();
+    updateHeader(bars[bars.length - 1]);
+    setSourceBadge('paxg', 'PAXGUSDT');
+    chart.timeScale().fitContent();
+  }catch(e){
+    console.warn('Binance REST err', e);
+  }
+  try{
+    ws = new WebSocket('wss://stream.binance.com:9443/ws/paxgusdt@kline_' + iv);
+    ws.onmessage = (ev) => {
+      if(curSource !== 'paxg') return;
+      const msg = JSON.parse(ev.data);
+      const k = msg.k;
+      if(!k) return;
+      const bar = {
+        time: Math.floor(k.t / 1000) + 7 * 3600,
+        open: parseFloat(k.o), high: parseFloat(k.h),
+        low: parseFloat(k.l),  close: parseFloat(k.c)
+      };
+      candleSeries.update(bar);
+      if(lastCandles.length && lastCandles[lastCandles.length-1].time === bar.time){
+        lastCandles[lastCandles.length-1] = bar;
+      } else {
+        lastCandles.push(bar);
+      }
+      updateOverlays();
+      updateHeader(bar);
+    };
+  }catch(e){
+    console.warn('Binance WS err', e);
+  }
+}
+
+async function tryLoadMT5(tf, initial){
+  try{
+    const r = await fetch('/api/candles?tf=' + encodeURIComponent(tf));
+    if(r.status === 401){ location.href = '/'; return false; }
+    const d = await r.json();
+    if(d.source === 'mt5' && d.candles && d.candles.length){
+      if(ws){ try{ ws.close(); }catch(e){} ws = null; }
+      const bars = d.candles.map(b => ({
+        time: b.time + 7 * 3600,
+        open: b.open, high: b.high, low: b.low, close: b.close
+      }));
+      lastCandles = bars;
+      candleSeries.setData(bars);
+      updateOverlays();
+      updateHeader(bars[bars.length - 1]);
+      setSourceBadge('mt5', d.symbol);
+      if(initial) chart.timeScale().fitContent();
+      return true;
+    }
+  }catch(e){}
+  return false;
+}
+
+async function loadFeed(tf){
+  stopFeeds();
+  const hasMT5 = await tryLoadMT5(tf, true);
+  if(!hasMT5){
+    await startBinanceFallback(tf);
+  }
+  mt5Timer = setInterval(async () => {
+    const ok = await tryLoadMT5(curTF, false);
+    if(!ok && curSource === 'mt5'){
+      await startBinanceFallback(curTF);
+    }
+  }, 10000);
+}
+
+function switchTF(tf){
+  curTF = tf;
+  document.querySelectorAll('.btn.tf').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
+  loadFeed(tf);
+}
+function toggleEMA(){
+  showEMA = !showEMA;
+  const b = document.getElementById('btnEma');
+  b.classList.toggle('on', showEMA);
+  b.textContent = (showEMA ? '✓ ' : '') + 'EMA 9/21';
+  updateOverlays();
+}
+function toggleLevels(){
+  showLevels = !showLevels;
+  const b = document.getElementById('btnLvl');
+  b.classList.toggle('on', showLevels);
+  b.textContent = (showLevels ? '✓ ' : '') + 'ENTRY / SL / TP';
+  drawSignalLevels(latestSignal);
+}
+
+async function loadSignals(){
+  try{
+    const r = await fetch('/api/signals');
+    if(!r.ok) return;
+    const d = await r.json();
+    const bar = document.getElementById('sigBar');
+    if(!d.signals || !d.signals.length){
+      bar.innerHTML = '<span class="muted">Chưa có tín hiệu mới (nếu vừa deploy lại thì đợi tín hiệu kế tiếp).</span>';
+      return;
+    }
+    const s = d.signals[0];
+    latestSignal = s;
+    drawSignalLevels(s);
+    const cls = s.decision === 'VÀO LỆNH' ? 'enter' : (s.decision === 'CÂN NHẮC' ? 'watch' : 'skip');
+    bar.innerHTML =
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<span class="dec ' + cls + '">' + (s.decision||'') + ' ' + Number(s.score||0).toFixed(1) + '%</span>' +
+        '<b>' + (s.event||'') + ' ' + (s.symbol||'XAUUSD') + ' M' + (s.timeframe||'') + '</b>' +
+        '<span class="muted">' + (s.ts_vn||'') + '</span>' +
+      '</div>' +
+      '<div class="lvls">' +
+        '<span class="chip entry">Entry: ' + (s.entry??'—') + '</span>' +
+        '<span class="chip sl">SL: ' + (s.sl??'—') + '</span>' +
+        '<span class="chip tp">TP1: ' + (s.tp1??'—') + '</span>' +
+        '<span class="chip tp">TP2: ' + (s.tp2??'—') + '</span>' +
+        '<span class="chip tp">TP3: ' + (s.tp3??'—') + '</span>' +
+      '</div>';
+  }catch(e){}
+}
+
+loadFeed(curTF);
+loadSignals();
+setInterval(loadSignals, 10000);
+</script>
+</body>
+</html>
+"""
+
+
+@app.get("/chart", response_class=HTMLResponse)
+def chart_page(request: Request):
+    logged_in, active, _, _, _ = _get_auth_identity(request)
+    if not logged_in:
+        return LOGIN_HTML
+    if not active:
+        return LOCKED_HTML
+    return CHART_HTML
 
 
 @app.get("/", response_class=HTMLResponse)
