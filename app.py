@@ -11,7 +11,7 @@ from typing import Optional
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -99,6 +99,7 @@ class SignalPayload(BaseModel):
     dist_sup_atr: Optional[float] = None      # (giá thật - đáy 20 nến thật) / ATR
     ema_slope: Optional[int] = None           # 1=dốc lên, -1=dốc xuống, 0=đi ngang
     signal_id: Optional[str] = None
+    sync: Optional[bool] = False              # True cho MT5 chờ kết quả trực tiếp; False cho TradingView trả 200 tức thì
 
 
 class OutcomePayload(BaseModel):
@@ -743,22 +744,14 @@ def health():
     }
 
 
-@app.post("/webhook")
-def webhook(payload: SignalPayload):
-    _check_secret(payload.secret)
-    now_vn = datetime.now(VN_TZ)
-    sig = payload.model_dump()
-    sig["signal_id"] = sig.get("signal_id") or now_vn.strftime("%Y%m%d%H%M%S%f")
-    sig["ts_vn"] = now_vn.strftime("%Y-%m-%d %H:%M:%S")
-    sig["hour_vn"] = round(now_vn.hour + now_vn.minute / 60.0, 2)
-
-    if payload.event.upper() == "REV":
+def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
+    if str(sig.get("event", "")).upper() == "REV":
         msg = (
-            f"⚠️ <b>DẤU HIỆU ĐẢO CHIỀU ({payload.symbol} {payload.timeframe}m)</b>\n"
-            f"Giá: <code>{payload.entry}</code> | Lúc: {sig['ts_vn']} (VN)"
+            f"⚠️ <b>DẤU HIỆU ĐẢO CHIỀU ({sig.get('symbol')} {sig.get('timeframe')}m)</b>\n"
+            f"Giá: <code>{sig.get('entry')}</code> | Lúc: {sig['ts_vn']} (VN)"
         )
-        send_telegram(msg)
-        return {"ok": True, "event": "REV", "telegram_sent": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)}
+        sent = send_telegram(msg)
+        return {"ok": True, "event": "REV", "telegram_sent": sent}
 
     now_utc = datetime.now(timezone.utc)
     news_info = check_usd_high_impact_news(now_utc)
@@ -832,6 +825,38 @@ def webhook(payload: SignalPayload):
 
     sent = send_telegram("\n".join(lines))
     return {"ok": True, "signal_id": sig["signal_id"], "decision": decision, "score": score, "engine": engine, "telegram_sent": sent}
+
+
+@app.post("/webhook")
+async def webhook(request: Request, background_tasks: BackgroundTasks):
+    raw_bytes = await request.body()
+    raw_text = raw_bytes.decode("utf-8", errors="ignore").strip()
+    try:
+        data = json.loads(raw_text)
+    except Exception:
+        # TradingView có thể gửi kèm 1 dòng chữ thường trùng lặp (vd: "BÁN tại ...") -> bỏ qua êm để không báo lỗi 422
+        return {"ok": True, "ignored": "non_json_alert"}
+    if not isinstance(data, dict):
+        return {"ok": True, "ignored": "invalid_json_object"}
+    try:
+        payload = SignalPayload(**data)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    _check_secret(payload.secret)
+    now_vn = datetime.now(VN_TZ)
+    sig = payload.model_dump()
+    sig["signal_id"] = sig.get("signal_id") or now_vn.strftime("%Y%m%d%H%M%S%f")
+    sig["ts_vn"] = now_vn.strftime("%Y-%m-%d %H:%M:%S")
+    sig["hour_vn"] = round(now_vn.hour + now_vn.minute / 60.0, 2)
+
+    is_sync = bool(payload.sync) or request.query_params.get("sync") == "1"
+    if is_sync:
+        return _process_and_send_signal(sig, now_vn)
+
+    # TradingView chỉ chờ ~3 giây -> trả 200 OK ngay lập tức và xử lý 3-Agent AI chạy nền
+    background_tasks.add_task(_process_and_send_signal, sig, now_vn)
+    return {"ok": True, "queued": True, "signal_id": sig["signal_id"]}
 
 
 @app.post("/outcome")
