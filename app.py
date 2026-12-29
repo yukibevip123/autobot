@@ -42,7 +42,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.vilao.ai/v1").strip().rstrip("/")
-AI_MODEL = os.getenv("AI_MODEL", "vgpt/gpt-5.6-terra").strip()
+AI_MODEL = os.getenv("AI_MODEL", "gpt-6.3-astra").strip()
+USE_HEURISTIC = os.getenv("USE_HEURISTIC", "false").strip().lower() == "true"
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -627,7 +628,7 @@ def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optio
         return None
 
 
-def multi_agent_score(sig: dict, base_score: float, now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
+def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
     """Chạy Bull vs Bear song song rồi qua Risk Judge (kiến trúc rút gọn kiểu TradingAgents)."""
     if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
         return None
@@ -660,8 +661,9 @@ def multi_agent_score(sig: dict, base_score: float, now_vn: datetime, news_info:
         "mtf_15m": sig.get("mtf_15m"),
         "mtf_60m": sig.get("mtf_60m"),
         "usd_high_news": news_info,
-        "baseline_heuristic_pct": base_score,
     }
+    if base_score is not None:
+        payload_dict["baseline_heuristic_pct"] = base_score
     market_json = json.dumps(payload_dict, ensure_ascii=False)
 
     # Bước 1: Bull & Bear tranh luận song song
@@ -688,12 +690,15 @@ def multi_agent_score(sig: dict, base_score: float, now_vn: datetime, news_info:
             content = content.strip("`").replace("json\n", "", 1).strip()
         parsed = json.loads(content)
         raw_win_pct = max(5.0, min(95.0, round(float(parsed["win_pct"]), 1)))
-        # LUẬT 8: Khóa trần chống AI ảo giác/tự nâng điểm quá +4% so với điểm định lượng gốc
-        max_allowed = min(95.0, round(base_score + 4.0, 1))
-        win_pct = min(raw_win_pct, max_allowed)
         reason = str(parsed.get("reason", "")).strip()
-        if raw_win_pct > max_allowed:
-            reason = f"{reason} [Khóa trần chống thổi điểm: {raw_win_pct:.1f}%→{win_pct:.1f}%]".strip()
+        if base_score is not None:
+            # LUẬT 8: Khóa trần chống AI ảo giác/tự nâng điểm quá +4% khi chạy cùng HEURISTIC
+            max_allowed = min(95.0, round(base_score + 4.0, 1))
+            win_pct = min(raw_win_pct, max_allowed)
+            if raw_win_pct > max_allowed:
+                reason = f"{reason} [Khóa trần chống thổi điểm: {raw_win_pct:.1f}%→{win_pct:.1f}%]".strip()
+        else:
+            win_pct = raw_win_pct
         decision = "VÀO LỆNH" if win_pct >= MIN_ENTER_PCT else ("CÂN NHẮC" if win_pct >= MIN_WATCH_PCT else "BỎ QUA")
         return {
             "win_pct": win_pct,
@@ -770,8 +775,6 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
 
     now_utc = datetime.now(timezone.utc)
     news_info = check_usd_high_impact_news(now_utc)
-    score, engine, reasons = score_signal(sig, now_vn, news_info)
-    vetoes = evaluate_hard_vetoes(sig, news_info)
 
     note = ""
     bull_txt = ""
@@ -779,30 +782,57 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
     judge_txt = ""
     ma_res = None
 
-    if vetoes:
-        # Chặn cứng bằng LUẬT THÉP: không cho AI Agent ghi đè kèo nguy hiểm
-        score = min(score, 55.0)
-        decision = "BỎ QUA"
-        engine = f"{engine}+VETO"
-        judge_txt = "CHẶN CỨNG BỞI LUẬT THÉP — KHÔNG VÀO LỆNH."
-        reasons = [f"🛡️ {v}" for v in vetoes] + reasons
-    else:
-        ma_res = multi_agent_score(sig, score, now_vn, news_info)
+    if not USE_HEURISTIC:
+        # CHẾ ĐỘ THUẦN 3-AGENT AI (tạm bỏ HEURISTIC & VETO cứng để test khả năng tự phân tích của AI)
+        reasons = [
+            "Chế độ: THUẦN 3-AGENT AI (đã tắt chấm điểm HEURISTIC)",
+            f"ADX={sig.get('adx')} | RSI={sig.get('rsi')} | M15={sig.get('mtf_15m')} | H1={sig.get('mtf_60m')}",
+            f"ATR ratio={sig.get('atr_ratio')} | Vol ratio={sig.get('vol_ratio')} | EMA dist={sig.get('ema_dist_atr')} ATR",
+            f"Râu trên={sig.get('upper_wick_ratio')} | Râu dưới={sig.get('lower_wick_ratio')} | RealClose={sig.get('real_close')}",
+        ]
+        if news_info and news_info.get("in_window"):
+            reasons.append(f"⚠️ Tin đỏ USD: {news_info.get('title')} ({news_info.get('minutes_away')}p)")
+        ma_res = multi_agent_score(sig, None, now_vn, news_info)
         if ma_res is not None:
             score = ma_res["win_pct"]
             decision = ma_res["decision"]
             bull_txt = ma_res["bull"]
             bear_txt = ma_res["bear"]
             judge_txt = ma_res["reason"]
-            engine = f"{engine}+AGENTS"
+            engine = "AGENTS_PURE"
         else:
-            # FAIL-CLOSED: Khi 3-Agent AI lỗi/timeout, không tự động duyệt "VÀO LỆNH"
-            if score >= MIN_WATCH_PCT:
-                decision = "CÂN NHẮC"
-                reasons.append("🛡️ LUẬT 8 (Fail-Closed) — 3-Agent AI lỗi/timeout, hạ về CÂN NHẮC")
+            score = 0.0
+            decision = "BỎ QUA"
+            engine = "AI_OFFLINE"
+            judge_txt = "3-Agent AI lỗi hoặc timeout — tạm bỏ qua cho an toàn."
+    else:
+        score, engine, reasons = score_signal(sig, now_vn, news_info)
+        vetoes = evaluate_hard_vetoes(sig, news_info)
+
+        if vetoes:
+            # Chặn cứng bằng LUẬT THÉP: không cho AI Agent ghi đè kèo nguy hiểm
+            score = min(score, 55.0)
+            decision = "BỎ QUA"
+            engine = f"{engine}+VETO"
+            judge_txt = "CHẶN CỨNG BỞI LUẬT THÉP — KHÔNG VÀO LỆNH."
+            reasons = [f"🛡️ {v}" for v in vetoes] + reasons
+        else:
+            ma_res = multi_agent_score(sig, score, now_vn, news_info)
+            if ma_res is not None:
+                score = ma_res["win_pct"]
+                decision = ma_res["decision"]
+                bull_txt = ma_res["bull"]
+                bear_txt = ma_res["bear"]
+                judge_txt = ma_res["reason"]
+                engine = f"{engine}+AGENTS"
             else:
-                decision = "BỎ QUA"
-            note = gemini_comment(sig, score, decision, reasons)
+                # FAIL-CLOSED: Khi 3-Agent AI lỗi/timeout, không tự động duyệt "VÀO LỆNH"
+                if score >= MIN_WATCH_PCT:
+                    decision = "CÂN NHẮC"
+                    reasons.append("🛡️ LUẬT 8 (Fail-Closed) — 3-Agent AI lỗi/timeout, hạ về CÂN NHẮC")
+                else:
+                    decision = "BỎ QUA"
+                note = gemini_comment(sig, score, decision, reasons)
 
     badge = "🟢" if decision == "VÀO LỆNH" else ("🟡" if decision == "CÂN NHẮC" else "🔴")
     sig.update({
