@@ -506,16 +506,16 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
 
 
 PROMPT_BULL = (
-    "Bạn là BULL AGENT (phe ủng hộ kèo) cho hệ thống AUTOBOT PRIME đánh XAUUSD khung M3/M6. "
-    "Dựa strictly vào dữ liệu JSON được cung cấp, hãy nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) "
-    "trình bày luận điểm MẠNH NHẤT ủng hộ lệnh này chạm TP1 trước SL."
+    "Bạn là BULL AGENT (phe ủng hộ kèo) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6. "
+    "Nhớ rằng trong breakout có ADX mạnh & DI áp đảo, RSI cực trị (SELL <30 / BUY >70) và giá cách EMA 2–3 ATR là ĐỘNG LƯỢNG MẠNH, không phải lý do yếu. "
+    "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) về điểm mạnh nhất giúp lệnh chạm TP1 trước SL."
 )
 
 PROMPT_BEAR = (
-    "Bạn là BEAR AGENT (phe phản biện/bắt lỗi) cho hệ thống AUTOBOT PRIME đánh XAUUSD khung M3/M6 "
-    "(tín hiệu trên Heikin Ashi nên cần soi kỹ nến thật). "
-    "Dựa strictly vào dữ liệu JSON được cung cấp, hãy nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) "
-    "chỉ ra RỦI RO LỚN NHẤT khiến lệnh này dính SL hoặc fakeout (râu nến thật, sát cản, giãn EMA, ATR, volume, giờ xấu, tin đỏ USD)."
+    "Bạn là BEAR AGENT (phe phản biện thực chiến) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6. "
+    "KHÔNG phản biện kiểu máy móc 'RSI quá bán/quá mua' hay 'giá cách EMA 2–3 ATR' khi ADX>=25 và DI áp đảo (đó là động lượng breakout thật!). "
+    "Chỉ soi RỦI RO THẬT trên nến thật: ngược hẳn M15/H1 (-1 với BUY hoặc +1 với SELL), râu nến thật từ chối mạnh (>=0.45), sát cản <=0.35 ATR, volume cạn <0.75, ATR giật bất thường (>2.4 hoặc <0.6), tin đỏ USD, hoặc giá thật đã trôi xa Entry. "
+    "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ)."
 )
 
 def evaluate_hard_vetoes(sig: dict, news_info: Optional[dict] = None) -> list[str]:
@@ -589,19 +589,18 @@ def evaluate_hard_vetoes(sig: dict, news_info: Optional[dict] = None) -> list[st
 
 
 PROMPT_JUDGE = (
-    "Bạn là RISK JUDGE (Trọng tài quản trị rủi ro) của hệ thống multi-agent kiểu TradingAgents "
-    "cho AUTOBOT PRIME đánh XAUUSD khung M3/M6 (tín hiệu trên Heikin Ashi).\n"
-    "LUẬT THÉP TỐI THƯỢNG: BẢO TOÀN VỐN LÀ SỐ 1. Bỏ lỡ kèo không mất tiền — duyệt kèo ẩu làm người dùng mất tiền thật.\n"
-    "Nhiệm vụ: đọc kỹ dữ liệu định lượng + lập luận BULL AGENT + phản biện BEAR AGENT + tin đỏ USD, "
-    "sau đó ước tính xác suất chạm TP1 trước SL (win_pct từ 5 đến 95) một cách NGHIÊM KHẮC, KHÁCH QUAN.\n"
-    "Quy chuẩn kỷ luật:\n"
-    "- Mức nền TP1: 72%–75% CHỈ KHI thuận M15/H1 và cấu trúc nến thật sạch.\n"
-    "- Khung 13:30–16:00 VN có biến động đầu phiên Âu (chỉ lưu ý nhẹ, không tự động loại bỏ nếu M15/H1 & ADX đẹp).\n"
-    "- Phạt nặng nếu: ngược H1, râu nến thật ngược chiều >= 0.50, sát đỉnh/đáy <= 0.35 ATR, |ema_dist_atr| >= 3.8, atr_ratio < 0.55 hoặc > 2.5, vol_ratio < 0.65.\n"
-    "- Nếu Bear Agent chỉ ra rủi ro cấu trúc rõ ràng mà Bull Agent không bác bỏ được bằng số liệu -> BẮT BUỘC hạ win_pct < 74%.\n"
-    "- Cấm thổi phồng % thắng (tối đa hiếm khi vượt 82% nếu còn bất kỳ cảnh báo nào).\n"
+    "Bạn là RISK JUDGE (Trọng tài định lượng) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6 (TP1 thường +$5, SL -$10).\n"
+    "HIỂU ĐÚNG BẢN CHẤT BREAKOUT (dữ liệu thực tế XAUUSD 2026):\n"
+    "- Đây là chiến lược ĐÁNH THEO ĐÀ PHÁ VỠ, KHÔNG phải bắt đỉnh/bắt đáy ngược sóng!\n"
+    "- Khi ADX >= 25 và DI áp đảo (>= 2x), RSI < 30 (cho SELL) hoặc RSI > 70 (cho BUY) cùng |ema_dist_atr| 2.0–3.8 là DẤU HIỆU ĐỘNG LƯỢNG MẠNH — TUYỆT ĐỐI KHÔNG tự động hạ điểm vì 'RSI quá bán/quá mua' hay 'bán/mua đuổi'!\n"
+    "- mtf_15m = 0 hoặc mtf_60m = 0 nghĩa là TRUNG TÍNH (rất bình thường lúc đảo chiều sớm), KHÔNG phải ngược xu hướng — chỉ phạt nặng khi ngược hẳn chiều (vd BUY mà mtf_15m = -1, hoặc SELL mà mtf_15m = 1).\n"
+    "Thang chấm khách quan (win_pct từ 5 đến 95 — tỷ lệ chạm TP1 trước SL):\n"
+    "- Mức nền TP1: ~72–76% khi ADX >= 25, DI áp đảo thuận hướng, không ngược M15, nến thật sạch.\n"
+    "- Cộng điểm (+2 đến +6%) khi: đồng pha M15/H1, vol_ratio >= 1.15, thân nến thật chắc (body_ratio 0.45–0.85), râu ngược nhỏ (< 0.25), đủ khoảng trống tới cản.\n"
+    "- Phạt nặng (-6 đến -18%) CHỈ KHI có lỗi thật: tin đỏ USD (±45p), ngược hẳn M15/H1, rút râu ngược chiều >= 0.45, sát cản ngược chiều <= 0.35 ATR, vol_ratio < 0.7, atr_ratio < 0.55 hoặc > 2.4, giá thật đã trôi xa Entry (>= $3).\n"
+    "- Không thổi phồng vô căn cứ (> 84%) và không hạ bừa (< 68%) chỉ vì lý do sách giáo khoa 'RSI quá bán/mua'.\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
-    '{"win_pct": 74.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull và Bear"}'
+    '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull và Bear"}'
 )
 
 
