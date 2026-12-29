@@ -43,7 +43,11 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.vilao.ai/v1").strip().rstrip("/")
 AI_MODEL = os.getenv("AI_MODEL", "gpt-6.3-astra").strip()
+AI_FALLBACK_MODELS = [m.strip() for m in os.getenv("AI_FALLBACK_MODELS", "gpt-6.3-astra,gpt-5.6-terra").split(",") if m.strip()]
 USE_HEURISTIC = os.getenv("USE_HEURISTIC", "false").strip().lower() == "true"
+_ACTIVE_AI_MODEL = AI_MODEL
+_MODELS_CACHE: dict = {"ts": 0.0, "models": []}
+_LAST_FAILOVER_NOTICE: dict = {"pair": "", "ts": 0.0}
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -601,31 +605,96 @@ PROMPT_JUDGE = (
 )
 
 
-def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optional[str]:
+def _discover_available_models() -> list[str]:
+    """Lấy danh sách model khả dụng từ GET /models (cache 5 phút) để tự đổi khi model lỗi."""
+    now_ts = time.time()
+    if now_ts - _MODELS_CACHE["ts"] < 300 and _MODELS_CACHE["models"]:
+        return list(_MODELS_CACHE["models"])
     try:
-        resp = requests.post(
-            f"{AI_BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {AI_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": AI_MODEL,
-                "temperature": 0.2,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_content},
-                ],
-            },
-            timeout=timeout,
+        resp = requests.get(
+            f"{AI_BASE_URL}/models",
+            headers={"Authorization": f"Bearer {AI_API_KEY}"},
+            timeout=6,
         )
-        if not resp.ok:
-            print(f"[AI API ERROR] {resp.status_code}: {resp.text[:200]}")
-            return None
-        return resp.json()["choices"][0]["message"]["content"].strip()
+        if resp.ok:
+            ids = [str(m.get("id", "")).strip() for m in resp.json().get("data", []) if m.get("id")]
+            if ids:
+                _MODELS_CACHE["ts"] = now_ts
+                _MODELS_CACHE["models"] = ids
+                return ids
     except Exception as exc:
-        print(f"[AI API EXCEPTION] {exc}")
-        return None
+        print(f"[AI MODELS DISCOVERY WARN] {exc}")
+    _MODELS_CACHE["ts"] = now_ts
+    return []
+
+
+def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optional[str]:
+    """Gọi LLM với cơ chế tự động đổi sang model dự phòng nếu model hiện tại lỗi / 503 / 404 / 429."""
+    global _ACTIVE_AI_MODEL
+    first = _ACTIVE_AI_MODEL or AI_MODEL
+    tried: list[str] = []
+    candidates: list[str] = [first]
+    last_err = ""
+
+    def _try_one(model_id: str) -> Optional[str]:
+        nonlocal last_err
+        try:
+            resp = requests.post(
+                f"{AI_BASE_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {AI_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model_id,
+                    "temperature": 0.2,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_content},
+                    ],
+                },
+                timeout=timeout,
+            )
+            if not resp.ok:
+                last_err = f"HTTP {resp.status_code}"
+                print(f"[AI API ERROR] model={model_id} {resp.status_code}: {resp.text[:200]}")
+                return None
+            txt = resp.json()["choices"][0]["message"]["content"].strip()
+            return txt if txt else None
+        except Exception as exc:
+            last_err = type(exc).__name__
+            print(f"[AI API EXCEPTION] model={model_id} {exc}")
+            return None
+
+    res = _try_one(first)
+    if res is not None:
+        return res
+    tried.append(first)
+
+    extras = list(AI_FALLBACK_MODELS) + [AI_MODEL] + _discover_available_models()
+    for m in extras:
+        if m and m not in tried and m not in candidates:
+            candidates.append(m)
+
+    for alt in candidates[1:]:
+        tried.append(alt)
+        res = _try_one(alt)
+        if res is not None:
+            old_m = _ACTIVE_AI_MODEL
+            _ACTIVE_AI_MODEL = alt
+            print(f"[AI FAILOVER] Switched active model: {old_m} -> {alt} (reason: {last_err})")
+            pair = f"{old_m}->{alt}"
+            if _LAST_FAILOVER_NOTICE["pair"] != pair or (time.time() - _LAST_FAILOVER_NOTICE["ts"] > 1800):
+                _LAST_FAILOVER_NOTICE["pair"] = pair
+                _LAST_FAILOVER_NOTICE["ts"] = time.time()
+                send_telegram(
+                    f"🔄 <b>TỰ ĐỔI MODEL AI</b>\n"
+                    f"Model cũ <code>{old_m}</code> lỗi ({last_err}).\n"
+                    f"Đã tự chuyển sang: <code>{alt}</code> ✅"
+                )
+            return res
+
+    return None
 
 
 def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
@@ -759,6 +828,8 @@ def send_telegram(text: str) -> bool:
 def health():
     return {
         "ok": True,
+        "active_model": _ACTIVE_AI_MODEL,
+        "use_heuristic": USE_HEURISTIC,
         "signals_logged": len(_load_jsonl(SIGNALS_FILE)),
         "outcomes_logged": len(_load_jsonl(OUTCOMES_FILE)),
     }
@@ -1190,7 +1261,7 @@ def api_signals(request: Request):
     news_info = check_usd_high_impact_news(datetime.now(timezone.utc))
     return {
         "ok": True,
-        "model": AI_MODEL,
+        "model": _ACTIVE_AI_MODEL,
         "is_admin": is_admin,
         "expires_at": exp_iso,
         "stats": {
