@@ -103,6 +103,11 @@ class SignalPayload(BaseModel):
     dist_res_atr: Optional[float] = None      # (đỉnh 20 nến thật - giá thật) / ATR
     dist_sup_atr: Optional[float] = None      # (giá thật - đáy 20 nến thật) / ATR
     ema_slope: Optional[int] = None           # 1=dốc lên, -1=dốc xuống, 0=đi ngang
+    # #2 Hình thái nến Heikin Ashi (cho chế độ phân tích song song Nến thường vs Nến HA)
+    ha_body_ratio: Optional[float] = None
+    ha_upper_wick_ratio: Optional[float] = None
+    ha_lower_wick_ratio: Optional[float] = None
+    ha_streak: Optional[int] = None           # số nến HA liên tiếp cùng chiều tín hiệu
     signal_id: Optional[str] = None
     sync: Optional[bool] = False              # True cho MT5 chờ kết quả trực tiếp; False cho TradingView trả 200 tức thì
 
@@ -696,8 +701,41 @@ def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optio
     return None
 
 
+PROMPT_REG_VIEW = (
+    "Bạn là chuyên gia phân tích NẾN THƯỜNG (price action giá thật) cho AUTOBOT PRIME (Momentum Breakout XAUUSD M2/M3/M6, TP1 +$5 / SL -$10).\n"
+    "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news).\n"
+    "Lưu ý: ADX>=25 + DI áp đảo thì không sợ RSI cực trị; mtf=0 là trung tính; phạt nếu ngược M15/H1, râu thật từ chối >=0.45, vol<0.75, sát cản<=0.35 ATR, trôi giá xa Entry, tin đỏ USD.\n"
+    "BẮT BUỘC trả về đúng JSON (không markdown):\n"
+    '{"win_pct": 75.0, "reason": "1 câu phân tích ngắn tiếng Việt (<= 22 từ) thuần góc nhìn NẾN THƯỜNG"}'
+)
+
+PROMPT_HA_VIEW = (
+    "Bạn là chuyên gia phân tích NẾN HEIKIN ASHI (động lượng mượt HA) cho AUTOBOT PRIME (Momentum Breakout XAUUSD M2/M3/M6, TP1 +$5 / SL -$10).\n"
+    "CHỈ dựa trên dữ liệu HEIKIN ASHI (entry, ha_body_ratio, ha_upper_wick_ratio, ha_lower_wick_ratio, ha_streak, adx, di_p, di_m, rsi, usd_high_news).\n"
+    "Cách đọc HA: thân HA lớn + không có râu ngược chiều + ha_streak 1–4 = đầu/giữa sóng đẹp (+điểm); râu HA ngược chiều lớn hoặc ha_streak >= 8 = sóng đã già dễ đảo chiều (-điểm); ADX>=25 & DI áp đảo ủng hộ đà breakout.\n"
+    "BẮT BUỘC trả về đúng JSON (không markdown):\n"
+    '{"win_pct": 78.0, "reason": "1 câu phân tích ngắn tiếng Việt (<= 22 từ) thuần góc nhìn NẾN HA"}'
+)
+
+
+def _parse_view_json(raw: Optional[str]) -> Optional[dict]:
+    if not raw:
+        return None
+    try:
+        txt = raw.strip()
+        if txt.startswith("```"):
+            txt = txt.strip("`").replace("json\n", "", 1).strip()
+        obj = json.loads(txt)
+        return {
+            "win_pct": max(5.0, min(95.0, round(float(obj["win_pct"]), 1))),
+            "reason": str(obj.get("reason", "")).strip(),
+        }
+    except Exception:
+        return None
+
+
 def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
-    """Chạy Bull vs Bear song song rồi qua Risk Judge (kiến trúc rút gọn kiểu TradingAgents)."""
+    """Chạy song song Bull, Bear, góc nhìn Nến thường, góc nhìn Nến HA rồi qua Risk Judge."""
     if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
         return None
 
@@ -730,16 +768,38 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
         "mtf_60m": sig.get("mtf_60m"),
         "usd_high_news": news_info,
     }
+    ha_dict = {
+        "event": sig.get("event"),
+        "symbol": sig.get("symbol"),
+        "timeframe_min": sig.get("timeframe"),
+        "entry": sig.get("entry"),
+        "sl": sig.get("sl"),
+        "tp1": sig.get("tp1"),
+        "ha_body_ratio": sig.get("ha_body_ratio"),
+        "ha_upper_wick_ratio": sig.get("ha_upper_wick_ratio"),
+        "ha_lower_wick_ratio": sig.get("ha_lower_wick_ratio"),
+        "ha_streak": sig.get("ha_streak"),
+        "adx": sig.get("adx"),
+        "di_p": sig.get("di_p"),
+        "di_m": sig.get("di_m"),
+        "rsi": sig.get("rsi"),
+        "usd_high_news": news_info,
+    }
     if base_score is not None:
         payload_dict["baseline_heuristic_pct"] = base_score
     market_json = json.dumps(payload_dict, ensure_ascii=False)
+    ha_json = json.dumps(ha_dict, ensure_ascii=False)
 
-    # Bước 1: Bull & Bear tranh luận song song
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # Bước 1: Bull, Bear, Nến thường & Nến HA chạy SONG SONG (không tăng độ trễ!)
+    with ThreadPoolExecutor(max_workers=4) as pool:
         f_bull = pool.submit(_call_llm, PROMPT_BULL, market_json, 15)
         f_bear = pool.submit(_call_llm, PROMPT_BEAR, market_json, 15)
+        f_reg  = pool.submit(_call_llm, PROMPT_REG_VIEW, market_json, 15)
+        f_ha   = pool.submit(_call_llm, PROMPT_HA_VIEW, ha_json, 15)
         bull_arg = f_bull.result() or "Không có dữ liệu phản hồi từ Bull Agent."
         bear_arg = f_bear.result() or "Không có dữ liệu phản hồi từ Bear Agent."
+        reg_view = _parse_view_json(f_reg.result())
+        ha_view  = _parse_view_json(f_ha.result())
 
     # Bước 2: Risk Judge tổng hợp & chốt điểm khách quan
     judge_input = json.dumps(
@@ -747,6 +807,8 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
             "market_data": payload_dict,
             "bull_case": bull_arg,
             "bear_case": bear_arg,
+            "regular_candle_view": reg_view,
+            "heikin_ashi_view": ha_view,
         },
         ensure_ascii=False,
     )
@@ -774,6 +836,8 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
             "reason": reason,
             "bull": bull_arg,
             "bear": bear_arg,
+            "reg_view": reg_view,
+            "ha_view": ha_view,
         }
     except Exception as exc:
         print(f"[JUDGE PARSE ERROR] {exc} | raw={content[:200]}")
@@ -905,6 +969,8 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
                 note = gemini_comment(sig, score, decision, reasons)
 
     badge = "🟢" if decision == "VÀO LỆNH" else ("🟡" if decision == "CÂN NHẮC" else "🔴")
+    reg_view = ma_res.get("reg_view") if ma_res else None
+    ha_view = ma_res.get("ha_view") if ma_res else None
     sig.update({
         "score": score,
         "engine": engine,
@@ -914,6 +980,8 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
         "bull": bull_txt,
         "bear": bear_txt,
         "judge": judge_txt,
+        "reg_view": reg_view,
+        "ha_view": ha_view,
     })
     _append_jsonl(SIGNALS_FILE, sig)
 
@@ -927,6 +995,13 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
         mins = news_info["minutes_away"]
         when_txt = f"sau {mins}p" if mins >= 0 else f"đã ra {abs(mins)}p trước"
         lines.append(f"⚠️ <b>Tin đỏ USD:</b> {news_info['title']} ({when_txt})")
+    if reg_view or ha_view:
+        lines.append("")
+        lines.append("<b>📊 SO SÁNH 2 GÓC NHÌN:</b>")
+        if reg_view:
+            lines.append(f"• <b>Nến thường ({reg_view['win_pct']:.1f}%):</b> {reg_view['reason']}")
+        if ha_view:
+            lines.append(f"• <b>Nến HA ({ha_view['win_pct']:.1f}%):</b> {ha_view['reason']}")
     if ma_res is not None:
         lines.extend([
             "",
@@ -1605,6 +1680,16 @@ function render(){
           <span>ADX: <b>${esc(s.adx??'—')}</b></span>
           <span>RSI: <b>${esc(s.rsi??'—')}</b></span>
         </div>
+        ${(s.reg_view || s.ha_view) ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+          <div style="background:#0b0f17;border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+            <div style="font-size:12px;font-weight:700;color:#7dd3fc;margin-bottom:4px">Nến thường (${s.reg_view ? s.reg_view.win_pct+'%' : '—'})</div>
+            <div style="font-size:12px;color:var(--txt);line-height:1.4">${s.reg_view ? esc(s.reg_view.reason) : '—'}</div>
+          </div>
+          <div style="background:#0b0f17;border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+            <div style="font-size:12px;font-weight:700;color:#fcd34d;margin-bottom:4px">Nến HA (${s.ha_view ? s.ha_view.win_pct+'%' : '—'})</div>
+            <div style="font-size:12px;color:var(--txt);line-height:1.4">${s.ha_view ? esc(s.ha_view.reason) : '—'}</div>
+          </div>
+        </div>` : ''}
         ${hasAg ? `<div class="agents">
           <div>🟢 <b>Bull:</b> ${esc(s.bull)}</div>
           <div>🔴 <b>Bear:</b> ${esc(s.bear)}</div>
