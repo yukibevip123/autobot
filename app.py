@@ -518,8 +518,9 @@ PROMPT_BULL = (
 
 PROMPT_BEAR = (
     "Bạn là BEAR AGENT (phe phản biện thực chiến) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6. "
-    "KHÔNG phản biện kiểu máy móc 'RSI quá bán/quá mua' hay 'giá cách EMA 2–3 ATR' khi ADX>=25 và DI áp đảo (đó là động lượng breakout thật!). "
-    "Chỉ soi RỦI RO THẬT trên nến thật: ngược hẳn M15/H1 (-1 với BUY hoặc +1 với SELL), râu nến thật từ chối mạnh (>=0.45), sát cản <=0.35 ATR, volume cạn <0.75, ATR giật bất thường (>2.4 hoặc <0.6), tin đỏ USD, hoặc giá thật đã trôi xa Entry. "
+    "KHÔNG phản biện máy móc 'RSI quá bán/quá mua', 'giá cách EMA 2–3 ATR', 'chuỗi HA dài' khi ADX>=25 và DI thuận hướng. "
+    "Lưu ý: volume của OANDA:XAUUSD là tick volume nên 0.45–0.80 rất dễ bị méo sau 1 nến đột biến trước đó — CHỈ cảnh báo volume nếu < 0.35. "
+    "Chỉ soi RỦI RO THẬT: ngược hẳn M15/H1 (-1 với BUY hoặc +1 với SELL), râu nến thật từ chối mạnh (>=0.45), sát cản<=0.35 ATR, ATR giật bất thường (>2.4 hoặc <0.55), tin đỏ USD, hoặc giá thật đã trôi xa Entry (>=$3). "
     "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ)."
 )
 
@@ -597,13 +598,14 @@ PROMPT_JUDGE = (
     "Bạn là RISK JUDGE (Trọng tài định lượng) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6 (TP1 thường +$5, SL -$10).\n"
     "HIỂU ĐÚNG BẢN CHẤT BREAKOUT (dữ liệu thực tế XAUUSD 2026):\n"
     "- Đây là chiến lược ĐÁNH THEO ĐÀ PHÁ VỠ, KHÔNG phải bắt đỉnh/bắt đáy ngược sóng!\n"
-    "- Khi ADX >= 25 và DI áp đảo (>= 2x), RSI < 30 (cho SELL) hoặc RSI > 70 (cho BUY) cùng |ema_dist_atr| 2.0–3.8 là DẤU HIỆU ĐỘNG LƯỢNG MẠNH — TUYỆT ĐỐI KHÔNG tự động hạ điểm vì 'RSI quá bán/quá mua' hay 'bán/mua đuổi'!\n"
-    "- mtf_15m = 0 hoặc mtf_60m = 0 nghĩa là TRUNG TÍNH (rất bình thường lúc đảo chiều sớm), KHÔNG phải ngược xu hướng — chỉ phạt nặng khi ngược hẳn chiều (vd BUY mà mtf_15m = -1, hoặc SELL mà mtf_15m = 1).\n"
+    "- Khi ADX >= 23 và DI thuận hướng rõ, RSI < 32 (cho SELL) hoặc RSI > 68 (cho BUY), |ema_dist_atr| 2.0–3.8 và chuỗi HA dài (6–15 nến cùng màu râu ngược nhỏ) đều là ĐỘNG LƯỢNG XU HƯỚNG THẬT — TUYỆT ĐỐI KHÔNG hạ điểm vì 'RSI quá bán/quá mua', 'sóng già' hay 'bán/mua đuổi'!\n"
+    "- mtf_15m = 0 hoặc mtf_60m = 0 là TRUNG TÍNH (rất bình thường lúc đảo chiều), chỉ phạt nặng khi ngược hẳn chiều.\n"
+    "- volume của OANDA:XAUUSD là tick volume dễ bị méo thấp (0.45–0.80) sau 1 nến đột biến trước đó — CHỈ phạt volume nếu < 0.35!\n"
     "Thang chấm khách quan (win_pct từ 5 đến 95 — tỷ lệ chạm TP1 trước SL):\n"
-    "- Mức nền TP1: ~72–76% khi ADX >= 25, DI áp đảo thuận hướng, không ngược M15, nến thật sạch.\n"
-    "- Cộng điểm (+2 đến +6%) khi: đồng pha M15/H1, vol_ratio >= 1.15, thân nến thật chắc (body_ratio 0.45–0.85), râu ngược nhỏ (< 0.25), đủ khoảng trống tới cản.\n"
-    "- Phạt nặng (-6 đến -18%) CHỈ KHI có lỗi thật: tin đỏ USD (±45p), ngược hẳn M15/H1, rút râu ngược chiều >= 0.45, sát cản ngược chiều <= 0.35 ATR, vol_ratio < 0.7, atr_ratio < 0.55 hoặc > 2.4, giá thật đã trôi xa Entry (>= $3).\n"
-    "- Không thổi phồng vô căn cứ (> 84%) và không hạ bừa (< 68%) chỉ vì lý do sách giáo khoa 'RSI quá bán/mua'.\n"
+    "- Mức nền TP1: ~73–77% khi ADX >= 23, DI thuận hướng, không ngược M15, nến thật sạch.\n"
+    "- Cộng điểm (+2 đến +6%) khi: đồng pha M15/H1, vol_ratio >= 1.15, thân nến thật chắc (0.45–0.85), râu ngược nhỏ (< 0.25).\n"
+    "- Phạt nặng (-8 đến -22%, hạ xuống BỎ QUA) CHỈ KHI có lỗi thật: tin đỏ USD (±45p), ngược hẳn M15/H1, rút râu ngược chiều >= 0.45, sát cản ngược chiều <= 0.35 ATR, vol_ratio < 0.35, atr_ratio < 0.55 hoặc > 2.4, giá thật đã trôi xa Entry (>= $3).\n"
+    "- Không thổi phồng vô căn cứ (> 84%).\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
     '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull và Bear"}'
 )
@@ -704,7 +706,7 @@ def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optio
 PROMPT_REG_VIEW = (
     "Bạn là chuyên gia phân tích NẾN THƯỜNG (price action giá thật) cho AUTOBOT PRIME (Momentum Breakout XAUUSD M2/M3/M6, TP1 +$5 / SL -$10).\n"
     "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news).\n"
-    "Lưu ý: ADX>=25 + DI áp đảo thì không sợ RSI cực trị; mtf=0 là trung tính; phạt nếu ngược M15/H1, râu thật từ chối >=0.45, vol<0.75, sát cản<=0.35 ATR, trôi giá xa Entry, tin đỏ USD.\n"
+    "Lưu ý: ADX>=23 + DI thuận hướng thì không sợ RSI cực trị hay cách EMA 2–3.5 ATR; mtf=0 là trung tính; volume OANDA là tick volume (chỉ phạt nếu vol_ratio < 0.35, không phạt 0.45–0.80); phạt nặng nếu ngược hẳn M15/H1, râu thật từ chối >=0.45, sát cản<=0.35 ATR, trôi giá >= $3, tin đỏ USD.\n"
     "BẮT BUỘC trả về đúng JSON (không markdown):\n"
     '{"win_pct": 75.0, "reason": "1 câu phân tích ngắn tiếng Việt (<= 22 từ) thuần góc nhìn NẾN THƯỜNG"}'
 )
@@ -712,7 +714,7 @@ PROMPT_REG_VIEW = (
 PROMPT_HA_VIEW = (
     "Bạn là chuyên gia phân tích NẾN HEIKIN ASHI (động lượng mượt HA) cho AUTOBOT PRIME (Momentum Breakout XAUUSD M2/M3/M6, TP1 +$5 / SL -$10).\n"
     "CHỈ dựa trên dữ liệu HEIKIN ASHI (entry, ha_body_ratio, ha_upper_wick_ratio, ha_lower_wick_ratio, ha_streak, adx, di_p, di_m, rsi, usd_high_news).\n"
-    "Cách đọc HA: thân HA lớn + không có râu ngược chiều + ha_streak 1–4 = đầu/giữa sóng đẹp (+điểm); râu HA ngược chiều lớn hoặc ha_streak >= 8 = sóng đã già dễ đảo chiều (-điểm); ADX>=25 & DI áp đảo ủng hộ đà breakout.\n"
+    "Cách đọc HA ĐÚNG CHO BREAKOUT: thân HA chắc + râu ngược chiều ngắn (<0.20) + ADX>=23 + DI thuận hướng = XU HƯỚNG MƯỢT BỀN VỮNG (kể cả ha_streak 6–15 nến và RSI cực trị — TUYỆT ĐỐI KHÔNG tự hạ điểm vì 'sóng già' hay 'RSI gần quá bán/mua'!); CHỈ trừ điểm khi râu HA ngược chiều dài (>=0.30), thân HA teo nhỏ (<0.30), ADX yếu (<20), DI không thuận hướng, hoặc có tin đỏ USD.\n"
     "BẮT BUỘC trả về đúng JSON (không markdown):\n"
     '{"win_pct": 78.0, "reason": "1 câu phân tích ngắn tiếng Việt (<= 22 từ) thuần góc nhìn NẾN HA"}'
 )
