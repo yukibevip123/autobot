@@ -519,8 +519,9 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
 PROMPT_BULL = (
     "Bạn là BULL AGENT (phe ủng hộ kèo) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6. "
     "Nhớ rằng trong breakout có ADX mạnh & DI áp đảo, RSI cực trị (SELL <30 / BUY >70) và giá cách EMA 2–3 ATR là ĐỘNG LƯỢNG MẠNH, không phải lý do yếu. "
-    "Hãy tận dụng thêm 3 lớp bối cảnh nếu có trong JSON: `price_action_context` (bối cảnh sóng 30 nến + nhịp 10 nến cuối: HH/HL hay LH/LL, breakout thoát hộp, nén biên độ bùng nổ), "
-    "`major_sr_levels` (thoáng cản trước TP1, `wall_before_tp1` rỗng), và `recent_memory` (đã có mẫu TP1/SL ủng hộ). "
+    "Hãy tận dụng thêm 4 lớp bối cảnh nếu có trong JSON: `price_action_context` (sóng 30 nến + 10 nến cuối), "
+    "`detected_patterns` (mô hình nến: Pinbar/Engulfing/Marubozu/Morning-Evening Star/Fakey/3 lính-quạ & mô hình giá: 2–3 đỉnh đáy, VĐV, Tam giác/Nêm, Break & Retest), "
+    "`major_sr_levels` (thoáng cản trước TP1, `wall_before_tp1` rỗng), và `recent_memory`. "
     "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) về điểm mạnh nhất giúp lệnh chạm TP1 trước SL."
 )
 
@@ -529,7 +530,8 @@ PROMPT_BEAR = (
     "KHÔNG phản biện máy móc 'RSI quá bán/quá mua', 'giá cách EMA 2–3 ATR', 'chuỗi HA dài' khi ADX>=25 và DI thuận hướng. "
     "Lưu ý: volume của OANDA:XAUUSD là tick volume nên 0.45–0.80 rất dễ bị méo sau 1 nến đột biến trước đó — CHỈ cảnh báo volume nếu < 0.35. "
     "Chỉ soi RỦI RO THẬT: ngược hẳn M15/H1 (-1 với BUY hoặc +1 với SELL), râu nến thật từ chối mạnh (>=0.45), sát cản<=0.35 ATR, "
-    "cản lớn chắn trước TP1 (`major_sr_levels.wall_before_tp1` không rỗng — PDH/PDL/H1/mốc tròn $50), quét thanh khoản ngược chiều hoặc cấu trúc 30 nến ngược hướng / kẹt giữa hộp (`price_action_context`), "
+    "cản lớn chắn trước TP1 (`major_sr_levels.wall_before_tp1` không rỗng — PDH/PDL/H1/mốc tròn $50), mô hình nến/giá ĐẢO CHIỀU ngược lệnh (`detected_patterns`: vd Pinbar/Engulfing/2 đỉnh-đáy/VĐV/Sao mai-hôm ngược chiều), "
+    "quét thanh khoản ngược chiều hoặc cấu trúc 30 nến ngược hướng / kẹt giữa hộp (`price_action_context`), "
     "chuỗi SL gần đây (`recent_memory.consecutive_sl >= 2`), ATR giật bất thường (>2.4 hoặc <0.55), tin đỏ USD, hoặc giá thật đã trôi xa Entry (>=$3). "
     "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ)."
 )
@@ -611,10 +613,11 @@ PROMPT_JUDGE = (
     "- Khi ADX >= 23 và DI thuận hướng rõ, RSI < 32 (cho SELL) hoặc RSI > 68 (cho BUY), |ema_dist_atr| 2.0–3.8 và chuỗi HA dài (6–15 nến cùng màu râu ngược nhỏ) đều là ĐỘNG LƯỢNG XU HƯỚNG THẬT — TUYỆT ĐỐI KHÔNG hạ điểm vì 'RSI quá bán/quá mua', 'sóng già' hay 'bán/mua đuổi'!\n"
     "- mtf_15m = 0 hoặc mtf_60m = 0 là TRUNG TÍNH (rất bình thường lúc đảo chiều), chỉ phạt nặng khi ngược hẳn chiều.\n"
     "- volume của OANDA:XAUUSD là tick volume dễ bị méo thấp (0.45–0.80) sau 1 nến đột biến trước đó — CHỈ phạt volume nếu < 0.35!\n"
-    "3 LỚP BỐI CẢNH MỚI (phải khai thác thông minh, không máy móc):\n"
+    "4 LỚP BỐI CẢNH & MÔ HÌNH (khai thác thông minh, không máy móc):\n"
     "1) `price_action_context`: kết hợp sóng lớn 30 nến (`macro_30`: cấu trúc HH/HL/LH/LL/sideway, vị trí giá trong hộp `range_pos_pct`, `breakout_status`) với nhịp 10 nến cuối (`dir_seq`, `late_vs_early_rng`, `liquidity_sweep`). Ưu tiên kèo thuận cấu trúc hoặc breakout thoát hộp sau khi nén; cảnh giác nếu vừa có quét thanh khoản ngược chiều, quét 2 đầu hoặc đang đánh ngược ngay trong hộp tích lũy.\n"
-    "2) `major_sr_levels`: kiểm tra `wall_before_tp1` — nếu có cản lớn (PDH/PDL, H1_RES/H1_SUP, mốc tròn $50/$100) nằm GIỮA Entry và TP1 thì trừ -5 đến -10% tùy động lượng (trừ khi volume >= 1.5x và ADX >= 30 phá vỡ rất mạnh); nếu thoáng cản trước TP1 thì cộng nhẹ.\n"
-    "3) `recent_memory`: nếu `consecutive_sl >= 2`, thận trọng hơn (-3 đến -6%, đòi hỏi cấu trúc sạch hơn); nếu `total_labeled >= 6`, tham khảo `reflection` để hiệu chỉnh điểm khách quan.\n"
+    "2) `detected_patterns`: gồm mẫu nến (Pinbar/Búa/Sao băng, Engulfing, Doji, Inside Bar, Fakey, Marubozu, Morning/Evening Star, 3 lính/3 quạ, Tweezer, Piercing/Dark Cloud) và mô hình giá 30 nến (2 đỉnh/2 đáy, 3 đỉnh/3 đáy, VĐV/VĐV ngược, Tam giác tăng/giảm/cân, Nêm tăng/giảm, Kênh giá, Break & Retest). Cộng nhẹ (+2 đến +4%) khi thuận hướng (`aligned_with_signal=true`); trừ điểm (-5 đến -12%) khi xuất hiện mô hình đảo chiều mạnh ngược lệnh (trừ khi breakout cực mạnh ADX>=32 và vol>=1.5).\n"
+    "3) `major_sr_levels`: kiểm tra `wall_before_tp1` — nếu có cản lớn (PDH/PDL, H1_RES/H1_SUP, mốc tròn $50/$100) nằm GIỮA Entry và TP1 thì trừ -5 đến -10% tùy động lượng (trừ khi volume >= 1.5x và ADX >= 30 phá vỡ rất mạnh); nếu thoáng cản trước TP1 thì cộng nhẹ.\n"
+    "4) `recent_memory`: nếu `consecutive_sl >= 2`, thận trọng hơn (-3 đến -6%, đòi hỏi cấu trúc sạch hơn); nếu `total_labeled >= 6`, tham khảo `reflection` để hiệu chỉnh điểm khách quan.\n"
     "Thang chấm khách quan (win_pct từ 5 đến 95 — tỷ lệ chạm TP1 trước SL):\n"
     "- Mức nền TP1: ~73–77% khi ADX >= 23, DI thuận hướng, không ngược M15, nến thật sạch.\n"
     "- Cộng điểm (+2 đến +6%) khi: đồng pha M15/H1, vol_ratio >= 1.15, thân nến thật chắc (0.45–0.85), râu ngược nhỏ (< 0.25), thuận cấu trúc 10 nến, thoáng cản trước TP1.\n"
@@ -719,9 +722,9 @@ def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optio
 
 PROMPT_REG_VIEW = (
     "Bạn là chuyên gia phân tích NẾN THƯỜNG (price action giá thật) cho AUTOBOT PRIME (Momentum Breakout XAUUSD M2/M3/M6, TP1 +$5 / SL -$10).\n"
-    "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news, price_action_context, major_sr_levels).\n"
+    "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news, price_action_context, detected_patterns, major_sr_levels).\n"
     "Lưu ý: ADX>=23 + DI thuận hướng thì không sợ RSI cực trị hay cách EMA 2–3.5 ATR; mtf=0 là trung tính; volume OANDA là tick volume (chỉ phạt nếu vol_ratio < 0.35, không phạt 0.45–0.80). "
-    "Chú ý thêm bối cảnh 30 nến + 10 nến cuối (`price_action_context`: HH/HL, LH/LL, vị trí hộp, breakout_status, liquidity_sweep) và tường cản lớn trước TP1 (`major_sr_levels.wall_before_tp1`). "
+    "Chú ý thêm bối cảnh 30 nến + 10 nến cuối (`price_action_context`), các mô hình nến/giá đã nhận diện (`detected_patterns`: Pinbar/Engulfing/Fakey/Morning-Evening Star/2-3 đỉnh đáy/VĐV/Tam giác/Nêm/Break&Retest), và tường cản lớn trước TP1 (`major_sr_levels.wall_before_tp1`). "
     "Phạt nặng nếu ngược hẳn M15/H1, râu thật từ chối >=0.45, sát cản<=0.35 ATR, cản lớn chắn trước TP1 khi xung lực thường, quét thanh khoản ngược chiều, trôi giá >= $3, tin đỏ USD.\n"
     "BẮT BUỘC trả về đúng JSON (không markdown):\n"
     '{"win_pct": 75.0, "reason": "1 câu phân tích ngắn tiếng Việt (<= 22 từ) thuần góc nhìn NẾN THƯỜNG"}'
@@ -959,12 +962,269 @@ def _build_recent_memory(max_n: int = 5) -> dict:
     }
 
 
+def _detect_candlestick_and_chart_patterns(recent_bars: Optional[str], event: str, atr: Optional[float]) -> Optional[dict]:
+    """Bộ nhận diện toàn diện mẫu nến (1–3 nến) & mô hình giá (trên 30 nến thật) bằng toán học OHLC chính xác."""
+    if not recent_bars:
+        return None
+    all_bars: list[tuple[float, float, float, float]] = []
+    for chunk in str(recent_bars).split(";"):
+        parts = chunk.strip().split(",")
+        if len(parts) != 4:
+            continue
+        try:
+            o, h, l, c = (float(p) for p in parts)
+            if h >= l and o > 0 and c > 0:
+                all_bars.append((o, h, l, c))
+        except Exception:
+            continue
+    if len(all_bars) < 3:
+        return None
+    all_bars = all_bars[-30:]
+    atr_val = max(float(atr or (sum(max(b[1] - b[2], 0.01) for b in all_bars[-10:]) / min(len(all_bars), 10)) or 1.0), 0.1)
+
+    def _m(b: tuple[float, float, float, float]) -> dict:
+        o, h, l, c = b
+        rng = max(h - l, 1e-6)
+        body = abs(c - o)
+        up = h - max(o, c)
+        dn = min(o, c) - l
+        return {
+            "o": o, "h": h, "l": l, "c": c,
+            "rng": rng, "body": body,
+            "br": body / rng, "ur": up / rng, "dr": dn / rng,
+            "bull": c > o, "bear": c < o,
+            "mid": (o + c) / 2.0,
+        }
+
+    candle_pats: list[dict] = []
+    chart_pats: list[dict] = []
+
+    def _add_cp(name: str, bias: str, note: str = "") -> None:
+        candle_pats.append({"name": name, "bias": bias, "note": note})
+
+    def _add_ch(name: str, bias: str, note: str = "") -> None:
+        chart_pats.append({"name": name, "bias": bias, "note": note})
+
+    c0 = _m(all_bars[-1])
+    c1 = _m(all_bars[-2])
+    c2 = _m(all_bars[-3])
+    # Ngữ cảnh ngắn trước nến cuối để phân biệt Búa/Treo cổ/Sao băng chính xác hơn
+    prior_trend_up = all_bars[-2][3] > all_bars[max(0, len(all_bars) - 6)][0]
+    prior_trend_dn = all_bars[-2][3] < all_bars[max(0, len(all_bars) - 6)][0]
+
+    # --- A. MẪU 1 NẾN (trên nến đóng gần nhất) ---
+    if c0["rng"] >= 0.35 * atr_val:
+        if c0["br"] >= 0.78 and c0["ur"] <= 0.12 and c0["dr"] <= 0.12:
+            if c0["bull"]:
+                _add_cp("Marubozu tăng", "BULL", "lực mua áp đảo suốt nến")
+            elif c0["bear"]:
+                _add_cp("Marubozu giảm", "BEAR", "lực bán áp đảo suốt nến")
+        if c0["dr"] >= 0.58 and c0["br"] <= 0.30 and c0["ur"] <= 0.20:
+            if c0["br"] <= 0.12:
+                _add_cp("Dragonfly Doji", "BULL", "từ chối giá thấp cực mạnh")
+            else:
+                _add_cp("Pinbar tăng / Hammer (Búa)" if not prior_trend_up else "Pinbar rút chân dưới", "BULL", "rút chân dưới mạnh")
+        if c0["ur"] >= 0.58 and c0["br"] <= 0.30 and c0["dr"] <= 0.20:
+            if c0["br"] <= 0.12:
+                _add_cp("Gravestone Doji", "BEAR", "từ chối giá cao cực mạnh")
+            else:
+                _add_cp("Pinbar giảm / Shooting Star" if prior_trend_up else "Pinbar rút râu trên", "BEAR", "từ chối giá cao mạnh")
+        if c0["br"] <= 0.12 and c0["dr"] < 0.58 and c0["ur"] < 0.58:
+            _add_cp("Doji lưỡng lự", "NEUTRAL", "phe mua/bán cân bằng")
+        elif c0["br"] <= 0.30 and c0["ur"] >= 0.25 and c0["dr"] >= 0.25:
+            _add_cp("Spinning Top (Con xoay)", "NEUTRAL", "lưỡng lự biên độ vừa")
+
+    # --- B. MẪU 2 NẾN ---
+    if c1["bear"] and c0["bull"] and c0["o"] <= c1["c"] + 0.05 * atr_val and c0["c"] >= c1["o"] and c0["body"] > c1["body"] * 1.05:
+        _add_cp("Bullish Engulfing (Nhấn chìm tăng)", "BULL", "nuốt trọn nến giảm trước")
+    if c1["bull"] and c0["bear"] and c0["o"] >= c1["c"] - 0.05 * atr_val and c0["c"] <= c1["o"] and c0["body"] > c1["body"] * 1.05:
+        _add_cp("Bearish Engulfing (Nhấn chìm giảm)", "BEAR", "nuốt trọn nến tăng trước")
+    if c0["h"] <= c1["h"] and c0["l"] >= c1["l"]:
+        _add_cp("Inside Bar", "NEUTRAL", "nến nén chờ breakout")
+    if c1["bear"] and c0["bull"] and c1["br"] >= 0.45 and c0["c"] > c1["mid"] and c0["c"] < c1["o"] and c0["o"] <= c1["c"] + 0.06 * atr_val:
+        _add_cp("Piercing Line (Xuyên thấu tăng)", "BULL", "đóng vượt 50% thân nến giảm")
+    if c1["bull"] and c0["bear"] and c1["br"] >= 0.45 and c0["c"] < c1["mid"] and c0["c"] > c1["o"] and c0["o"] >= c1["c"] - 0.06 * atr_val:
+        _add_cp("Dark Cloud Cover (Mây đen)", "BEAR", "đóng thủng 50% thân nến tăng")
+    if c1["bull"] and c0["bear"] and abs(c1["h"] - c0["h"]) <= 0.12 * atr_val and c1["ur"] >= 0.18 and c0["ur"] >= 0.18:
+        _add_cp("Tweezer Top (Đỉnh nhíp)", "BEAR", "2 nến từ chối cùng đỉnh")
+    if c1["bear"] and c0["bull"] and abs(c1["l"] - c0["l"]) <= 0.12 * atr_val and c1["dr"] >= 0.18 and c0["dr"] >= 0.18:
+        _add_cp("Tweezer Bottom (Đáy nhíp)", "BULL", "2 nến từ chối cùng đáy")
+
+    # --- C. MẪU 3 NẾN ---
+    if c2["bear"] and c2["br"] >= 0.45 and c1["br"] <= 0.35 and c0["bull"] and c0["c"] >= c2["mid"]:
+        _add_cp("Morning Star (Sao mai tăng)", "BULL", "bộ 3 nến đảo chiều tăng")
+    if c2["bull"] and c2["br"] >= 0.45 and c1["br"] <= 0.35 and c0["bear"] and c0["c"] <= c2["mid"]:
+        _add_cp("Evening Star (Sao hôm giảm)", "BEAR", "bộ 3 nến đảo chiều giảm")
+    if c2["bull"] and c1["bull"] and c0["bull"] and c1["c"] > c2["c"] and c0["c"] > c1["c"] and min(c2["br"], c1["br"], c0["br"]) >= 0.50:
+        _add_cp("Three White Soldiers (3 lính trắng)", "BULL", "đà tăng 3 nến thân chắc")
+    if c2["bear"] and c1["bear"] and c0["bear"] and c1["c"] < c2["c"] and c0["c"] < c1["c"] and min(c2["br"], c1["br"], c0["br"]) >= 0.50:
+        _add_cp("Three Black Crows (3 quạ đen)", "BEAR", "đà giảm 3 nến thân chắc")
+    # Inside Bar tại c1 rồi c0 phá giả (Fakey)
+    c1_inside_c2 = c1["h"] <= c2["h"] and c1["l"] >= c2["l"]
+    if c1_inside_c2:
+        if c0["l"] < c2["l"] and c0["c"] > c2["l"] and c0["bull"]:
+            _add_cp("Fakey tăng (False Breakdown)", "BULL", "phá giả đáy Inside Bar rồi rút lên")
+        elif c0["h"] > c2["h"] and c0["c"] < c2["h"] and c0["bear"]:
+            _add_cp("Fakey giảm (False Breakout)", "BEAR", "phá giả đỉnh Inside Bar rồi đạp xuống")
+        if c2["bear"] and c1["bull"] and c0["bull"] and c0["c"] > c2["o"]:
+            _add_cp("Three Inside Up", "BULL", "xác nhận đảo chiều tăng")
+        if c2["bull"] and c1["bear"] and c0["bear"] and c0["c"] < c2["o"]:
+            _add_cp("Three Inside Down", "BEAR", "xác nhận đảo chiều giảm")
+
+    # --- D. MÔ HÌNH GIÁ TRÊN CỬA SỔ TỐI ĐA 30 NẾN ---
+    n = len(all_bars)
+    if n >= 12:
+        piv_hi: list[tuple[int, float]] = []
+        piv_lo: list[tuple[int, float]] = []
+        for i in range(2, n - 2):
+            hi_i = all_bars[i][1]
+            lo_i = all_bars[i][2]
+            if hi_i >= all_bars[i - 1][1] and hi_i >= all_bars[i - 2][1] and hi_i >= all_bars[i + 1][1] and hi_i >= all_bars[i + 2][1]:
+                piv_hi.append((i, hi_i))
+            if lo_i <= all_bars[i - 1][2] and lo_i <= all_bars[i - 2][2] and lo_i <= all_bars[i + 1][2] and lo_i <= all_bars[i + 2][2]:
+                piv_lo.append((i, lo_i))
+
+        def _dedup_pivots(pts: list[tuple[int, float]], is_high: bool) -> list[tuple[int, float]]:
+            out: list[tuple[int, float]] = []
+            for idx, val in pts:
+                if out and idx - out[-1][0] <= 2:
+                    if (is_high and val >= out[-1][1]) or (not is_high and val <= out[-1][1]):
+                        out[-1] = (idx, val)
+                else:
+                    out.append((idx, val))
+            return out
+
+        piv_hi = _dedup_pivots(piv_hi, True)
+        piv_lo = _dedup_pivots(piv_lo, False)
+        last_c = all_bars[-1][3]
+
+        # 2 đỉnh / 3 đỉnh (Double / Triple Top)
+        if len(piv_hi) >= 2:
+            i1, h1 = piv_hi[-2]
+            i2, h2 = piv_hi[-1]
+            if i2 - i1 >= 4 and abs(h1 - h2) <= 0.45 * atr_val:
+                neck = min(b[2] for b in all_bars[i1:i2 + 1])
+                broken = last_c < neck
+                if len(piv_hi) >= 3 and (piv_hi[-2][0] - piv_hi[-3][0] >= 3) and abs(piv_hi[-3][1] - (h1 + h2) / 2) <= 0.55 * atr_val:
+                    _add_ch("3 đỉnh (Triple Top)", "BEAR", f"vùng {h2:.1f}, neckline {neck:.1f}" + (" [ĐÃ PHÁ]" if broken else " [chưa phá]"))
+                else:
+                    _add_ch("2 đỉnh (Double Top)", "BEAR", f"{h1:.1f}/{h2:.1f}, neckline {neck:.1f}" + (" [ĐÃ PHÁ]" if broken else " [chưa phá]"))
+
+        # 2 đáy / 3 đáy (Double / Triple Bottom)
+        if len(piv_lo) >= 2:
+            i1, l1 = piv_lo[-2]
+            i2, l2 = piv_lo[-1]
+            if i2 - i1 >= 4 and abs(l1 - l2) <= 0.45 * atr_val:
+                neck = max(b[1] for b in all_bars[i1:i2 + 1])
+                broken = last_c > neck
+                if len(piv_lo) >= 3 and (piv_lo[-2][0] - piv_lo[-3][0] >= 3) and abs(piv_lo[-3][1] - (l1 + l2) / 2) <= 0.55 * atr_val:
+                    _add_ch("3 đáy (Triple Bottom)", "BULL", f"vùng {l2:.1f}, neckline {neck:.1f}" + (" [ĐÃ PHÁ]" if broken else " [chưa phá]"))
+                else:
+                    _add_ch("2 đáy (Double Bottom)", "BULL", f"{l1:.1f}/{l2:.1f}, neckline {neck:.1f}" + (" [ĐÃ PHÁ]" if broken else " [chưa phá]"))
+
+        # Vai–Đầu–Vai / VĐV ngược
+        if len(piv_hi) >= 3:
+            (i1, ls), (i2, hd), (i3, rs) = piv_hi[-3:]
+            if hd > ls + 0.35 * atr_val and hd > rs + 0.35 * atr_val and abs(ls - rs) <= 0.65 * atr_val and i3 - i1 >= 8:
+                nl1 = min(b[2] for b in all_bars[i1:i2 + 1])
+                nl2 = min(b[2] for b in all_bars[i2:i3 + 1])
+                neck = (nl1 + nl2) / 2.0
+                _add_ch("Vai–Đầu–Vai (H&S)", "BEAR", f"đầu {hd:.1f}, neckline {neck:.1f}" + (" [ĐÃ PHÁ]" if last_c < neck else " [chưa phá]"))
+        if len(piv_lo) >= 3:
+            (i1, ls), (i2, hd), (i3, rs) = piv_lo[-3:]
+            if hd < ls - 0.35 * atr_val and hd < rs - 0.35 * atr_val and abs(ls - rs) <= 0.65 * atr_val and i3 - i1 >= 8:
+                nl1 = max(b[1] for b in all_bars[i1:i2 + 1])
+                nl2 = max(b[1] for b in all_bars[i2:i3 + 1])
+                neck = (nl1 + nl2) / 2.0
+                _add_ch("Vai–Đầu–Vai ngược (Inv H&S)", "BULL", f"đầu {hd:.1f}, neckline {neck:.1f}" + (" [ĐÃ PHÁ]" if last_c > neck else " [chưa phá]"))
+
+        # Tam giác / Nêm nén / Kênh giá bằng hồi quy tuyến tính trên pivot (hoặc 3 đoạn)
+        def _lin_slope(pts: list[tuple[int, float]]) -> Optional[float]:
+            if len(pts) < 2:
+                return None
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            mx = sum(xs) / len(xs)
+            my = sum(ys) / len(ys)
+            denom = sum((x - mx) ** 2 for x in xs)
+            if denom < 1e-6:
+                return None
+            return (sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom) / atr_val
+
+        sh = _lin_slope(piv_hi[-4:]) if len(piv_hi) >= 2 else None
+        sl = _lin_slope(piv_lo[-4:]) if len(piv_lo) >= 2 else None
+        if sh is not None and sl is not None:
+            if abs(sh) <= 0.06 and sl >= 0.08:
+                _add_ch("Tam giác tăng (Ascending Triangle)", "BULL", f"đỉnh phẳng, đáy dốc +{sl:.2f} ATR/nến")
+            elif abs(sl) <= 0.06 and sh <= -0.08:
+                _add_ch("Tam giác giảm (Descending Triangle)", "BEAR", f"đáy phẳng, đỉnh dốc {sh:.2f} ATR/nến")
+            elif sh <= -0.06 and sl >= 0.06:
+                _add_ch("Tam giác cân (Symmetrical Triangle)", "NEUTRAL", "biên độ hội tụ chờ bùng nổ")
+            elif sh > 0.05 and sl > 0.08 and sl > sh + 0.04:
+                _add_ch("Nêm tăng (Rising Wedge)", "BEAR", "cảnh báo suy yếu / dễ sập")
+            elif sh < -0.08 and sl < -0.05 and sh < sl - 0.04:
+                _add_ch("Nêm giảm (Falling Wedge)", "BULL", "nén giảm dễ bật tăng")
+            elif sh > 0.07 and sl > 0.07 and abs(sh - sl) <= 0.05:
+                _add_ch("Kênh giá tăng (Channel Up)", "BULL", "xu hướng kênh song song lên")
+            elif sh < -0.07 and sl < -0.07 and abs(sh - sl) <= 0.05:
+                _add_ch("Kênh giá giảm (Channel Down)", "BEAR", "xu hướng kênh song song xuống")
+
+        # Break & Retest (vùng cản cũ từ nửa đầu 30 nến)
+        if n >= 16:
+            base_zone = all_bars[:-8]
+            res_lv = max(b[1] for b in base_zone)
+            sup_lv = min(b[2] for b in base_zone)
+            recent8 = all_bars[-8:]
+            broke_up = any(b[3] > res_lv + 0.15 * atr_val for b in recent8[:-1])
+            broke_dn = any(b[3] < sup_lv - 0.15 * atr_val for b in recent8[:-1])
+            if broke_up and abs(c0["l"] - res_lv) <= 0.45 * atr_val and last_c > res_lv:
+                _add_ch("Break & Retest tăng", "BULL", f"phá & giữ hỗ trợ {res_lv:.1f}")
+            if broke_dn and abs(c0["h"] - sup_lv) <= 0.45 * atr_val and last_c < sup_lv:
+                _add_ch("Break & Retest giảm", "BEAR", f"phá & giữ kháng cự {sup_lv:.1f}")
+
+    # Tổng hợp bias
+    all_pats = candle_pats + chart_pats
+    bull_n = sum(1 for p in all_pats if p["bias"] == "BULL")
+    bear_n = sum(1 for p in all_pats if p["bias"] == "BEAR")
+    if bull_n > bear_n:
+        overall_bias = "BULLISH"
+    elif bear_n > bull_n:
+        overall_bias = "BEARISH"
+    elif bull_n > 0 and bear_n > 0:
+        overall_bias = "MIXED"
+    else:
+        overall_bias = "NEUTRAL"
+
+    ev = str(event or "").upper()
+    aligned: Optional[bool] = None
+    if overall_bias == "BULLISH":
+        aligned = (ev == "BUY")
+    elif overall_bias == "BEARISH":
+        aligned = (ev == "SELL")
+
+    parts = []
+    if candle_pats:
+        parts.append("Nến: " + ", ".join(p["name"] for p in candle_pats))
+    if chart_pats:
+        parts.append("Giá: " + ", ".join(f"{p['name']}" + (f" ({p['note']})" if p["note"] else "") for p in chart_pats))
+    summary = (" | ".join(parts) + f" [Bias: {overall_bias}]") if parts else "Không phát hiện mẫu nến/giá đặc biệt"
+
+    return {
+        "candlestick_patterns": candle_pats,
+        "chart_patterns": chart_pats,
+        "pattern_bias": overall_bias,
+        "aligned_with_signal": aligned,
+        "summary": summary,
+    }
+
+
 def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
-    """Chạy song song Bull, Bear, góc nhìn Nến thường, góc nhìn Nến HA (kèm 10 nến PA, cản lớn, trí nhớ) rồi qua Risk Judge."""
+    """Chạy song song Bull, Bear, góc nhìn Nến thường, góc nhìn Nến HA (kèm PA 30 nến, mô hình nến/giá, cản lớn, trí nhớ) rồi qua Risk Judge."""
     if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
         return None
 
     pa_ctx = _parse_recent_bars_context(sig.get("recent_bars"), sig.get("event", ""), sig.get("atr"))
+    pat_ctx = _detect_candlestick_and_chart_patterns(sig.get("recent_bars"), sig.get("event", ""), sig.get("atr"))
     major_lv = _compute_major_levels_context(sig)
     mem_ctx = _build_recent_memory(5)
 
@@ -997,6 +1257,7 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
         "mtf_60m": sig.get("mtf_60m"),
         "usd_high_news": news_info,
         "price_action_context": pa_ctx,
+        "detected_patterns": pat_ctx,
         "major_sr_levels": major_lv,
         "recent_memory": mem_ctx,
     }
@@ -1071,6 +1332,7 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
             "reg_view": reg_view,
             "ha_view": ha_view,
             "pa_summary": pa_ctx["summary"] if pa_ctx else "",
+            "patterns_summary": pat_ctx["summary"] if pat_ctx else "",
             "levels_summary": major_lv["summary"],
             "memory_summary": mem_ctx["summary"],
         }
@@ -1171,6 +1433,8 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
             engine = "AGENTS_PURE"
             if ma_res.get("pa_summary"):
                 reasons.append(f"PA 30 nến: {ma_res['pa_summary']}")
+            if ma_res.get("patterns_summary"):
+                reasons.append(f"Mô hình: {ma_res['patterns_summary']}")
             if ma_res.get("levels_summary"):
                 reasons.append(f"Cản lớn: {ma_res['levels_summary']}")
             if ma_res.get("memory_summary"):
