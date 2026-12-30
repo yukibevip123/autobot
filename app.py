@@ -108,6 +108,12 @@ class SignalPayload(BaseModel):
     ha_upper_wick_ratio: Optional[float] = None
     ha_lower_wick_ratio: Optional[float] = None
     ha_streak: Optional[int] = None           # số nến HA liên tiếp cùng chiều tín hiệu
+    # #3 Trí thông minh bối cảnh: 10 nến thật gần nhất + cản lớn (PDH/PDL, H1)
+    recent_bars: Optional[str] = None         # "O,H,L,C;O,H,L,C;..." (tối đa 10 nến thật đã đóng)
+    pdh: Optional[float] = None               # Đỉnh ngày hôm qua (Previous Day High)
+    pdl: Optional[float] = None               # Đáy ngày hôm qua (Previous Day Low)
+    h1_res: Optional[float] = None            # Đỉnh 20 nến H1
+    h1_sup: Optional[float] = None            # Đáy 20 nến H1
     signal_id: Optional[str] = None
     sync: Optional[bool] = False              # True cho MT5 chờ kết quả trực tiếp; False cho TradingView trả 200 tức thì
 
@@ -513,6 +519,8 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
 PROMPT_BULL = (
     "Bạn là BULL AGENT (phe ủng hộ kèo) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6. "
     "Nhớ rằng trong breakout có ADX mạnh & DI áp đảo, RSI cực trị (SELL <30 / BUY >70) và giá cách EMA 2–3 ATR là ĐỘNG LƯỢNG MẠNH, không phải lý do yếu. "
+    "Hãy tận dụng thêm 3 lớp bối cảnh nếu có trong JSON: `price_action_10bars` (cấu trúc HH/HL hay LH/LL, nén biên độ bùng nổ, thuận hướng 10 nến thật), "
+    "`major_sr_levels` (thoáng cản trước TP1, `wall_before_tp1` rỗng), và `recent_memory` (đã có mẫu TP1/SL ủng hộ). "
     "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) về điểm mạnh nhất giúp lệnh chạm TP1 trước SL."
 )
 
@@ -520,7 +528,9 @@ PROMPT_BEAR = (
     "Bạn là BEAR AGENT (phe phản biện thực chiến) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6. "
     "KHÔNG phản biện máy móc 'RSI quá bán/quá mua', 'giá cách EMA 2–3 ATR', 'chuỗi HA dài' khi ADX>=25 và DI thuận hướng. "
     "Lưu ý: volume của OANDA:XAUUSD là tick volume nên 0.45–0.80 rất dễ bị méo sau 1 nến đột biến trước đó — CHỈ cảnh báo volume nếu < 0.35. "
-    "Chỉ soi RỦI RO THẬT: ngược hẳn M15/H1 (-1 với BUY hoặc +1 với SELL), râu nến thật từ chối mạnh (>=0.45), sát cản<=0.35 ATR, ATR giật bất thường (>2.4 hoặc <0.55), tin đỏ USD, hoặc giá thật đã trôi xa Entry (>=$3). "
+    "Chỉ soi RỦI RO THẬT: ngược hẳn M15/H1 (-1 với BUY hoặc +1 với SELL), râu nến thật từ chối mạnh (>=0.45), sát cản<=0.35 ATR, "
+    "cản lớn chắn trước TP1 (`major_sr_levels.wall_before_tp1` không rỗng — PDH/PDL/H1/mốc tròn $50), quét thanh khoản ngược chiều (`price_action_10bars.liquidity_sweep` hoặc cấu trúc ngược chiều), "
+    "chuỗi SL gần đây (`recent_memory.consecutive_sl >= 2`), ATR giật bất thường (>2.4 hoặc <0.55), tin đỏ USD, hoặc giá thật đã trôi xa Entry (>=$3). "
     "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ)."
 )
 
@@ -601,13 +611,17 @@ PROMPT_JUDGE = (
     "- Khi ADX >= 23 và DI thuận hướng rõ, RSI < 32 (cho SELL) hoặc RSI > 68 (cho BUY), |ema_dist_atr| 2.0–3.8 và chuỗi HA dài (6–15 nến cùng màu râu ngược nhỏ) đều là ĐỘNG LƯỢNG XU HƯỚNG THẬT — TUYỆT ĐỐI KHÔNG hạ điểm vì 'RSI quá bán/quá mua', 'sóng già' hay 'bán/mua đuổi'!\n"
     "- mtf_15m = 0 hoặc mtf_60m = 0 là TRUNG TÍNH (rất bình thường lúc đảo chiều), chỉ phạt nặng khi ngược hẳn chiều.\n"
     "- volume của OANDA:XAUUSD là tick volume dễ bị méo thấp (0.45–0.80) sau 1 nến đột biến trước đó — CHỈ phạt volume nếu < 0.35!\n"
+    "3 LỚP BỐI CẢNH MỚI (phải khai thác thông minh, không máy móc):\n"
+    "1) `price_action_10bars`: ưu tiên kèo thuận cấu trúc 10 nến (HH/HL cho BUY, LH/LL cho SELL) hoặc vừa nén biên độ rồi bùng nổ; cảnh giác nếu vừa có quét thanh khoản ngược chiều (`liquidity_sweep` ngược hướng vào lệnh) hoặc quét 2 đầu.\n"
+    "2) `major_sr_levels`: kiểm tra `wall_before_tp1` — nếu có cản lớn (PDH/PDL, H1_RES/H1_SUP, mốc tròn $50/$100) nằm GIỮA Entry và TP1 thì trừ -5 đến -10% tùy động lượng (trừ khi volume >= 1.5x và ADX >= 30 phá vỡ rất mạnh); nếu thoáng cản trước TP1 thì cộng nhẹ.\n"
+    "3) `recent_memory`: nếu `consecutive_sl >= 2`, thận trọng hơn (-3 đến -6%, đòi hỏi cấu trúc sạch hơn); nếu `total_labeled >= 6`, tham khảo `reflection` để hiệu chỉnh điểm khách quan.\n"
     "Thang chấm khách quan (win_pct từ 5 đến 95 — tỷ lệ chạm TP1 trước SL):\n"
     "- Mức nền TP1: ~73–77% khi ADX >= 23, DI thuận hướng, không ngược M15, nến thật sạch.\n"
-    "- Cộng điểm (+2 đến +6%) khi: đồng pha M15/H1, vol_ratio >= 1.15, thân nến thật chắc (0.45–0.85), râu ngược nhỏ (< 0.25).\n"
-    "- Phạt nặng (-8 đến -22%, hạ xuống BỎ QUA) CHỈ KHI có lỗi thật: tin đỏ USD (±45p), ngược hẳn M15/H1, rút râu ngược chiều >= 0.45, sát cản ngược chiều <= 0.35 ATR, vol_ratio < 0.35, atr_ratio < 0.55 hoặc > 2.4, giá thật đã trôi xa Entry (>= $3).\n"
+    "- Cộng điểm (+2 đến +6%) khi: đồng pha M15/H1, vol_ratio >= 1.15, thân nến thật chắc (0.45–0.85), râu ngược nhỏ (< 0.25), thuận cấu trúc 10 nến, thoáng cản trước TP1.\n"
+    "- Phạt nặng (-8 đến -22%, hạ xuống BỎ QUA) CHỈ KHI có lỗi thật: tin đỏ USD (±45p), ngược hẳn M15/H1, rút râu ngược chiều >= 0.45, sát cản ngược chiều <= 0.35 ATR, cản lớn chắn trước TP1 (`wall_before_tp1`) khi động lượng thường, liquidity sweep ngược chiều, vol_ratio < 0.35, atr_ratio < 0.55 hoặc > 2.4, giá thật đã trôi xa Entry (>= $3).\n"
     "- Không thổi phồng vô căn cứ (> 84%).\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
-    '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull và Bear"}'
+    '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull, Bear và cản/PA"}'
 )
 
 
@@ -705,8 +719,10 @@ def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optio
 
 PROMPT_REG_VIEW = (
     "Bạn là chuyên gia phân tích NẾN THƯỜNG (price action giá thật) cho AUTOBOT PRIME (Momentum Breakout XAUUSD M2/M3/M6, TP1 +$5 / SL -$10).\n"
-    "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news).\n"
-    "Lưu ý: ADX>=23 + DI thuận hướng thì không sợ RSI cực trị hay cách EMA 2–3.5 ATR; mtf=0 là trung tính; volume OANDA là tick volume (chỉ phạt nếu vol_ratio < 0.35, không phạt 0.45–0.80); phạt nặng nếu ngược hẳn M15/H1, râu thật từ chối >=0.45, sát cản<=0.35 ATR, trôi giá >= $3, tin đỏ USD.\n"
+    "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news, price_action_10bars, major_sr_levels).\n"
+    "Lưu ý: ADX>=23 + DI thuận hướng thì không sợ RSI cực trị hay cách EMA 2–3.5 ATR; mtf=0 là trung tính; volume OANDA là tick volume (chỉ phạt nếu vol_ratio < 0.35, không phạt 0.45–0.80). "
+    "Chú ý thêm cấu trúc 10 nến (`price_action_10bars`: HH/HL, LH/LL, liquidity_sweep) và tường cản lớn trước TP1 (`major_sr_levels.wall_before_tp1`). "
+    "Phạt nặng nếu ngược hẳn M15/H1, râu thật từ chối >=0.45, sát cản<=0.35 ATR, cản lớn chắn trước TP1 khi xung lực thường, quét thanh khoản ngược chiều, trôi giá >= $3, tin đỏ USD.\n"
     "BẮT BUỘC trả về đúng JSON (không markdown):\n"
     '{"win_pct": 75.0, "reason": "1 câu phân tích ngắn tiếng Việt (<= 22 từ) thuần góc nhìn NẾN THƯỜNG"}'
 )
@@ -736,10 +752,161 @@ def _parse_view_json(raw: Optional[str]) -> Optional[dict]:
         return None
 
 
+def _parse_recent_bars_context(recent_bars: Optional[str], event: str, atr: Optional[float]) -> Optional[dict]:
+    """Phân tích bối cảnh Price Action từ chuỗi 10 nến thật gần nhất."""
+    if not recent_bars:
+        return None
+    bars = []
+    for chunk in str(recent_bars).split(";"):
+        parts = chunk.strip().split(",")
+        if len(parts) != 4:
+            continue
+        try:
+            o, h, l, c = (float(p) for p in parts)
+            if h >= l and o > 0 and c > 0:
+                bars.append((o, h, l, c))
+        except Exception:
+            continue
+    if len(bars) < 4:
+        return None
+    bars = bars[-10:]
+    seq = "".join("U" if c >= o else "D" for o, h, l, c in bars)
+    ranges = [max(h - l, 0.01) for o, h, l, c in bars]
+    avg_rng = sum(ranges) / len(ranges)
+    early_rng = sum(ranges[:-3]) / max(len(ranges[:-3]), 1)
+    late_rng = sum(ranges[-3:]) / 3.0
+    compression = round(late_rng / max(early_rng, 0.01), 2)
+    # So sánh nửa đầu vs nửa sau -> HH/HL hay LH/LL
+    mid = len(bars) // 2
+    hi1 = max(b[1] for b in bars[:mid])
+    lo1 = min(b[2] for b in bars[:mid])
+    hi2 = max(b[1] for b in bars[mid:])
+    lo2 = min(b[2] for b in bars[mid:])
+    if hi2 > hi1 and lo2 > lo1:
+        structure = "HH/HL (tăng)"
+    elif hi2 < hi1 and lo2 < lo1:
+        structure = "LH/LL (giảm)"
+    elif hi2 > hi1 and lo2 < lo1:
+        structure = "Mở rộng / quét 2 đầu"
+    else:
+        structure = "Nén biên độ (tích lũy)"
+    # Phát hiện quét thanh khoản ở 3 nến cuối
+    prev_hi = max(b[1] for b in bars[:-3])
+    prev_lo = min(b[2] for b in bars[:-3])
+    last_hi = max(b[1] for b in bars[-3:])
+    last_lo = min(b[2] for b in bars[-3:])
+    last_c = bars[-1][3]
+    sweep = "none"
+    if last_hi > prev_hi and last_c < prev_hi:
+        sweep = "Quét đỉnh (liquidity sweep up)"
+    elif last_lo < prev_lo and last_c > prev_lo:
+        sweep = "Quét đáy (liquidity sweep down)"
+    atr_safe = max(float(atr or avg_rng or 1.0), 0.1)
+    net_move_atr = round((bars[-1][3] - bars[0][0]) / atr_safe, 2)
+    return {
+        "bars_count": len(bars),
+        "dir_seq": seq,
+        "structure": structure,
+        "net_move_atr": net_move_atr,
+        "late_vs_early_rng": compression,
+        "liquidity_sweep": sweep,
+        "ohlc_10bars": ";".join(f"{o:.2f},{h:.2f},{l:.2f},{c:.2f}" for o, h, l, c in bars),
+        "summary": f"{len(bars)} nến [{seq}], {structure}, dịch chuyển {net_move_atr:+.2f} ATR, nén={compression:.2f}x, sweep={sweep}",
+    }
+
+
+def _compute_major_levels_context(sig: dict) -> dict:
+    """Tính khoảng cách tới cản lớn (PDH/PDL, H1 Res/Sup, mốc tròn $50/$100) và cảnh báo tường chắn trước TP1."""
+    px = float(sig.get("real_close") or sig.get("entry") or 0.0)
+    ev = str(sig.get("event", "")).upper()
+    tp1 = float(sig["tp1"]) if sig.get("tp1") is not None else None
+    atr = max(float(sig.get("atr") or 3.0), 0.5)
+    levels: dict[str, float] = {}
+    for k in ("pdh", "pdl", "h1_res", "h1_sup"):
+        v = sig.get(k)
+        if v is not None and float(v) > 0:
+            levels[k.upper()] = round(float(v), 2)
+    if px > 0:
+        r_down = int(px // 50) * 50
+        r_up = r_down + 50
+        levels[f"ROUND_{r_up}"] = float(r_up)
+        levels[f"ROUND_{r_down}"] = float(r_down)
+
+    ahead = []
+    blocking_tp1 = []
+    for name, lv in levels.items():
+        diff = lv - px
+        if ev == "BUY" and diff >= -0.3:
+            ahead.append((diff, name, lv))
+            if tp1 is not None and px < lv <= tp1:
+                blocking_tp1.append(f"{name} ({lv:.1f})")
+        elif ev == "SELL" and diff <= 0.3:
+            ahead.append((-diff, name, lv))
+            if tp1 is not None and tp1 <= lv < px:
+                blocking_tp1.append(f"{name} ({lv:.1f})")
+    ahead.sort(key=lambda x: x[0])
+    nearest_ahead = [
+        {"level": name, "price": lv, "dist_usd": round(d, 2), "dist_atr": round(d / atr, 2)}
+        for d, name, lv in ahead[:3]
+    ]
+    wall_txt = ", ".join(blocking_tp1) if blocking_tp1 else "Không có cản lớn chắn trước TP1"
+    return {
+        "levels": levels,
+        "nearest_ahead": nearest_ahead,
+        "wall_before_tp1": blocking_tp1,
+        "summary": (
+            f"Cản chắn trước TP1: {wall_txt}"
+            + (f" | Gần nhất: {nearest_ahead[0]['level']} {nearest_ahead[0]['price']} ({nearest_ahead[0]['dist_atr']:.2f} ATR)" if nearest_ahead else "")
+        ),
+    }
+
+
+def _build_recent_memory(max_n: int = 5) -> dict:
+    """Trí nhớ ngắn hạn từ 5 kèo gần nhất + tự rút kinh nghiệm từ outcomes thật."""
+    sigs = _load_jsonl(SIGNALS_FILE)
+    outs = {o["signal_id"]: ("TP1" if o.get("hit_tp1") else "SL") for o in _load_jsonl(OUTCOMES_FILE)}
+    recent = []
+    for s in sigs[-max_n:]:
+        sid = s.get("signal_id", "")
+        recent.append({
+            "time": str(s.get("ts_vn", ""))[-8:],
+            "dir": f"{s.get('event')} M{s.get('timeframe')}",
+            "ai": f"{s.get('decision')} ({s.get('score')}%)",
+            "result": outs.get(sid, "PENDING"),
+        })
+    # Tính chuỗi SL gần nhất trong các lệnh đã có kết quả
+    closed_pairs = [(s, outs[s["signal_id"]]) for s in sigs if s.get("signal_id") in outs]
+    sl_streak = 0
+    for _, res in reversed(closed_pairs):
+        if res == "SL":
+            sl_streak += 1
+        else:
+            break
+    reflection = "Chưa đủ mẫu kết quả thật (cần >= 6 lệnh gắn nhãn TP1/SL)."
+    if len(closed_pairs) >= 6:
+        tp_scores = [float(s.get("score") or 0) for s, r in closed_pairs if r == "TP1"]
+        sl_scores = [float(s.get("score") or 0) for s, r in closed_pairs if r == "SL"]
+        tp_avg = round(sum(tp_scores) / len(tp_scores), 1) if tp_scores else 0.0
+        sl_avg = round(sum(sl_scores) / len(sl_scores), 1) if sl_scores else 0.0
+        wr = round(len(tp_scores) * 100.0 / len(closed_pairs), 1)
+        reflection = f"{len(closed_pairs)} lệnh thật: WR TP1={wr}% | điểm TB TP1={tp_avg}% vs SL={sl_avg}%."
+    return {
+        "recent_5": recent,
+        "consecutive_sl": sl_streak,
+        "total_labeled": len(closed_pairs),
+        "reflection": reflection,
+        "summary": f"SL liên tiếp={sl_streak} | {reflection}",
+    }
+
+
 def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
-    """Chạy song song Bull, Bear, góc nhìn Nến thường, góc nhìn Nến HA rồi qua Risk Judge."""
+    """Chạy song song Bull, Bear, góc nhìn Nến thường, góc nhìn Nến HA (kèm 10 nến PA, cản lớn, trí nhớ) rồi qua Risk Judge."""
     if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
         return None
+
+    pa_ctx = _parse_recent_bars_context(sig.get("recent_bars"), sig.get("event", ""), sig.get("atr"))
+    major_lv = _compute_major_levels_context(sig)
+    mem_ctx = _build_recent_memory(5)
 
     payload_dict = {
         "event": sig.get("event"),
@@ -769,6 +936,9 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
         "mtf_15m": sig.get("mtf_15m"),
         "mtf_60m": sig.get("mtf_60m"),
         "usd_high_news": news_info,
+        "price_action_10bars": pa_ctx,
+        "major_sr_levels": major_lv,
+        "recent_memory": mem_ctx,
     }
     ha_dict = {
         "event": sig.get("event"),
@@ -840,6 +1010,9 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
             "bear": bear_arg,
             "reg_view": reg_view,
             "ha_view": ha_view,
+            "pa_summary": pa_ctx["summary"] if pa_ctx else "",
+            "levels_summary": major_lv["summary"],
+            "memory_summary": mem_ctx["summary"],
         }
     except Exception as exc:
         print(f"[JUDGE PARSE ERROR] {exc} | raw={content[:200]}")
@@ -936,6 +1109,12 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
             bear_txt = ma_res["bear"]
             judge_txt = ma_res["reason"]
             engine = "AGENTS_PURE"
+            if ma_res.get("pa_summary"):
+                reasons.append(f"PA 10 nến: {ma_res['pa_summary']}")
+            if ma_res.get("levels_summary"):
+                reasons.append(f"Cản lớn: {ma_res['levels_summary']}")
+            if ma_res.get("memory_summary"):
+                reasons.append(f"Trí nhớ: {ma_res['memory_summary']}")
         else:
             score = 0.0
             decision = "BỎ QUA"
