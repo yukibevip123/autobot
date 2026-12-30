@@ -108,8 +108,8 @@ class SignalPayload(BaseModel):
     ha_upper_wick_ratio: Optional[float] = None
     ha_lower_wick_ratio: Optional[float] = None
     ha_streak: Optional[int] = None           # số nến HA liên tiếp cùng chiều tín hiệu
-    # #3 Trí thông minh bối cảnh: 10 nến thật gần nhất + cản lớn (PDH/PDL, H1)
-    recent_bars: Optional[str] = None         # "O,H,L,C;O,H,L,C;..." (tối đa 10 nến thật đã đóng)
+    # #3 Trí thông minh bối cảnh: 30 nến thật gần nhất + cản lớn (PDH/PDL, H1)
+    recent_bars: Optional[str] = None         # "O,H,L,C;O,H,L,C;..." (tối đa 30 nến thật đã đóng)
     pdh: Optional[float] = None               # Đỉnh ngày hôm qua (Previous Day High)
     pdl: Optional[float] = None               # Đáy ngày hôm qua (Previous Day Low)
     h1_res: Optional[float] = None            # Đỉnh 20 nến H1
@@ -519,7 +519,7 @@ def score_signal(sig: dict, now_vn: datetime, news_info: Optional[dict] = None) 
 PROMPT_BULL = (
     "Bạn là BULL AGENT (phe ủng hộ kèo) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6. "
     "Nhớ rằng trong breakout có ADX mạnh & DI áp đảo, RSI cực trị (SELL <30 / BUY >70) và giá cách EMA 2–3 ATR là ĐỘNG LƯỢNG MẠNH, không phải lý do yếu. "
-    "Hãy tận dụng thêm 3 lớp bối cảnh nếu có trong JSON: `price_action_10bars` (cấu trúc HH/HL hay LH/LL, nén biên độ bùng nổ, thuận hướng 10 nến thật), "
+    "Hãy tận dụng thêm 3 lớp bối cảnh nếu có trong JSON: `price_action_context` (bối cảnh sóng 30 nến + nhịp 10 nến cuối: HH/HL hay LH/LL, breakout thoát hộp, nén biên độ bùng nổ), "
     "`major_sr_levels` (thoáng cản trước TP1, `wall_before_tp1` rỗng), và `recent_memory` (đã có mẫu TP1/SL ủng hộ). "
     "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ) về điểm mạnh nhất giúp lệnh chạm TP1 trước SL."
 )
@@ -529,7 +529,7 @@ PROMPT_BEAR = (
     "KHÔNG phản biện máy móc 'RSI quá bán/quá mua', 'giá cách EMA 2–3 ATR', 'chuỗi HA dài' khi ADX>=25 và DI thuận hướng. "
     "Lưu ý: volume của OANDA:XAUUSD là tick volume nên 0.45–0.80 rất dễ bị méo sau 1 nến đột biến trước đó — CHỈ cảnh báo volume nếu < 0.35. "
     "Chỉ soi RỦI RO THẬT: ngược hẳn M15/H1 (-1 với BUY hoặc +1 với SELL), râu nến thật từ chối mạnh (>=0.45), sát cản<=0.35 ATR, "
-    "cản lớn chắn trước TP1 (`major_sr_levels.wall_before_tp1` không rỗng — PDH/PDL/H1/mốc tròn $50), quét thanh khoản ngược chiều (`price_action_10bars.liquidity_sweep` hoặc cấu trúc ngược chiều), "
+    "cản lớn chắn trước TP1 (`major_sr_levels.wall_before_tp1` không rỗng — PDH/PDL/H1/mốc tròn $50), quét thanh khoản ngược chiều hoặc cấu trúc 30 nến ngược hướng / kẹt giữa hộp (`price_action_context`), "
     "chuỗi SL gần đây (`recent_memory.consecutive_sl >= 2`), ATR giật bất thường (>2.4 hoặc <0.55), tin đỏ USD, hoặc giá thật đã trôi xa Entry (>=$3). "
     "Dựa strictly vào JSON, nêu TỐI ĐA 1 câu ngắn tiếng Việt (<= 22 từ)."
 )
@@ -612,7 +612,7 @@ PROMPT_JUDGE = (
     "- mtf_15m = 0 hoặc mtf_60m = 0 là TRUNG TÍNH (rất bình thường lúc đảo chiều), chỉ phạt nặng khi ngược hẳn chiều.\n"
     "- volume của OANDA:XAUUSD là tick volume dễ bị méo thấp (0.45–0.80) sau 1 nến đột biến trước đó — CHỈ phạt volume nếu < 0.35!\n"
     "3 LỚP BỐI CẢNH MỚI (phải khai thác thông minh, không máy móc):\n"
-    "1) `price_action_10bars`: ưu tiên kèo thuận cấu trúc 10 nến (HH/HL cho BUY, LH/LL cho SELL) hoặc vừa nén biên độ rồi bùng nổ; cảnh giác nếu vừa có quét thanh khoản ngược chiều (`liquidity_sweep` ngược hướng vào lệnh) hoặc quét 2 đầu.\n"
+    "1) `price_action_context`: kết hợp sóng lớn 30 nến (`macro_30`: cấu trúc HH/HL/LH/LL/sideway, vị trí giá trong hộp `range_pos_pct`, `breakout_status`) với nhịp 10 nến cuối (`dir_seq`, `late_vs_early_rng`, `liquidity_sweep`). Ưu tiên kèo thuận cấu trúc hoặc breakout thoát hộp sau khi nén; cảnh giác nếu vừa có quét thanh khoản ngược chiều, quét 2 đầu hoặc đang đánh ngược ngay trong hộp tích lũy.\n"
     "2) `major_sr_levels`: kiểm tra `wall_before_tp1` — nếu có cản lớn (PDH/PDL, H1_RES/H1_SUP, mốc tròn $50/$100) nằm GIỮA Entry và TP1 thì trừ -5 đến -10% tùy động lượng (trừ khi volume >= 1.5x và ADX >= 30 phá vỡ rất mạnh); nếu thoáng cản trước TP1 thì cộng nhẹ.\n"
     "3) `recent_memory`: nếu `consecutive_sl >= 2`, thận trọng hơn (-3 đến -6%, đòi hỏi cấu trúc sạch hơn); nếu `total_labeled >= 6`, tham khảo `reflection` để hiệu chỉnh điểm khách quan.\n"
     "Thang chấm khách quan (win_pct từ 5 đến 95 — tỷ lệ chạm TP1 trước SL):\n"
@@ -719,9 +719,9 @@ def _call_llm(system_prompt: str, user_content: str, timeout: int = 18) -> Optio
 
 PROMPT_REG_VIEW = (
     "Bạn là chuyên gia phân tích NẾN THƯỜNG (price action giá thật) cho AUTOBOT PRIME (Momentum Breakout XAUUSD M2/M3/M6, TP1 +$5 / SL -$10).\n"
-    "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news, price_action_10bars, major_sr_levels).\n"
+    "CHỈ dựa trên dữ liệu nến THƯỜNG (real_close, body_ratio, upper_wick_ratio, lower_wick_ratio, atr_ratio, vol_ratio, ema_dist_atr, dist_res_atr, dist_sup_atr, ema_slope, mtf_15m, mtf_60m, usd_high_news, price_action_context, major_sr_levels).\n"
     "Lưu ý: ADX>=23 + DI thuận hướng thì không sợ RSI cực trị hay cách EMA 2–3.5 ATR; mtf=0 là trung tính; volume OANDA là tick volume (chỉ phạt nếu vol_ratio < 0.35, không phạt 0.45–0.80). "
-    "Chú ý thêm cấu trúc 10 nến (`price_action_10bars`: HH/HL, LH/LL, liquidity_sweep) và tường cản lớn trước TP1 (`major_sr_levels.wall_before_tp1`). "
+    "Chú ý thêm bối cảnh 30 nến + 10 nến cuối (`price_action_context`: HH/HL, LH/LL, vị trí hộp, breakout_status, liquidity_sweep) và tường cản lớn trước TP1 (`major_sr_levels.wall_before_tp1`). "
     "Phạt nặng nếu ngược hẳn M15/H1, râu thật từ chối >=0.45, sát cản<=0.35 ATR, cản lớn chắn trước TP1 khi xung lực thường, quét thanh khoản ngược chiều, trôi giá >= $3, tin đỏ USD.\n"
     "BẮT BUỘC trả về đúng JSON (không markdown):\n"
     '{"win_pct": 75.0, "reason": "1 câu phân tích ngắn tiếng Việt (<= 22 từ) thuần góc nhìn NẾN THƯỜNG"}'
@@ -753,10 +753,10 @@ def _parse_view_json(raw: Optional[str]) -> Optional[dict]:
 
 
 def _parse_recent_bars_context(recent_bars: Optional[str], event: str, atr: Optional[float]) -> Optional[dict]:
-    """Phân tích bối cảnh Price Action từ chuỗi 10 nến thật gần nhất."""
+    """Phân tích bối cảnh Price Action 2 tầng từ tối đa 30 nến thật gần nhất (sóng 30 nến + nhịp 10 nến cuối)."""
     if not recent_bars:
         return None
-    bars = []
+    all_bars = []
     for chunk in str(recent_bars).split(";"):
         parts = chunk.strip().split(",")
         if len(parts) != 4:
@@ -764,35 +764,48 @@ def _parse_recent_bars_context(recent_bars: Optional[str], event: str, atr: Opti
         try:
             o, h, l, c = (float(p) for p in parts)
             if h >= l and o > 0 and c > 0:
-                bars.append((o, h, l, c))
+                all_bars.append((o, h, l, c))
         except Exception:
             continue
-    if len(bars) < 4:
+    if len(all_bars) < 4:
         return None
-    bars = bars[-10:]
+    all_bars = all_bars[-30:]
+    bars = all_bars[-10:]
     seq = "".join("U" if c >= o else "D" for o, h, l, c in bars)
     ranges = [max(h - l, 0.01) for o, h, l, c in bars]
     avg_rng = sum(ranges) / len(ranges)
     early_rng = sum(ranges[:-3]) / max(len(ranges[:-3]), 1)
     late_rng = sum(ranges[-3:]) / 3.0
     compression = round(late_rng / max(early_rng, 0.01), 2)
-    # So sánh nửa đầu vs nửa sau -> HH/HL hay LH/LL
-    mid = len(bars) // 2
-    hi1 = max(b[1] for b in bars[:mid])
-    lo1 = min(b[2] for b in bars[:mid])
-    hi2 = max(b[1] for b in bars[mid:])
-    lo2 = min(b[2] for b in bars[mid:])
-    if hi2 > hi1 and lo2 > lo1:
-        structure = "HH/HL (tăng)"
-    elif hi2 < hi1 and lo2 < lo1:
-        structure = "LH/LL (giảm)"
-    elif hi2 > hi1 and lo2 < lo1:
-        structure = "Mở rộng / quét 2 đầu"
-    else:
-        structure = "Nén biên độ (tích lũy)"
-    # Phát hiện quét thanh khoản ở 3 nến cuối
-    prev_hi = max(b[1] for b in bars[:-3])
-    prev_lo = min(b[2] for b in bars[:-3])
+
+    def _classify_structure(seg: list[tuple[float, float, float, float]]) -> str:
+        mid_i = len(seg) // 2
+        hi1 = max(b[1] for b in seg[:mid_i])
+        lo1 = min(b[2] for b in seg[:mid_i])
+        hi2 = max(b[1] for b in seg[mid_i:])
+        lo2 = min(b[2] for b in seg[mid_i:])
+        if hi2 > hi1 and lo2 > lo1:
+            return "HH/HL (tăng)"
+        if hi2 < hi1 and lo2 < lo1:
+            return "LH/LL (giảm)"
+        if hi2 > hi1 and lo2 < lo1:
+            return "Mở rộng / quét 2 đầu"
+        if hi2 >= hi1 and lo2 > lo1:
+            return "Nghiêng tăng (HL)"
+        if hi2 <= hi1 and lo2 < lo1:
+            return "Nghiêng giảm (LL)"
+        if hi2 > hi1 and lo2 >= lo1:
+            return "Nghiêng tăng (HH)"
+        if hi2 < hi1 and lo2 <= lo1:
+            return "Nghiêng giảm (LH)"
+        return "Nén biên độ (tích lũy)"
+
+    structure = _classify_structure(bars)
+
+    # Phát hiện quét thanh khoản ở 3 nến cuối so với vùng trước đó
+    lookback_hi_lo = all_bars[:-3] if len(all_bars) >= 8 else bars[:-3]
+    prev_hi = max(b[1] for b in lookback_hi_lo)
+    prev_lo = min(b[2] for b in lookback_hi_lo)
     last_hi = max(b[1] for b in bars[-3:])
     last_lo = min(b[2] for b in bars[-3:])
     last_c = bars[-1][3]
@@ -801,17 +814,64 @@ def _parse_recent_bars_context(recent_bars: Optional[str], event: str, atr: Opti
         sweep = "Quét đỉnh (liquidity sweep up)"
     elif last_lo < prev_lo and last_c > prev_lo:
         sweep = "Quét đáy (liquidity sweep down)"
+
     atr_safe = max(float(atr or avg_rng or 1.0), 0.1)
     net_move_atr = round((bars[-1][3] - bars[0][0]) / atr_safe, 2)
+
+    # Tầng bối cảnh lớn (khi gửi >= 12 nến, tối ưu cho 30 nến)
+    macro_info = None
+    macro_summary = ""
+    if len(all_bars) >= 12:
+        sw_hi = max(b[1] for b in all_bars)
+        sw_lo = min(b[2] for b in all_bars)
+        sw_rng = max(sw_hi - sw_lo, 0.01)
+        pos_pct = round((last_c - sw_lo) / sw_rng * 100.0, 1)
+        bull_cnt = sum(1 for o, h, l, c in all_bars if c >= o)
+        bear_cnt = len(all_bars) - bull_cnt
+        macro_struct = _classify_structure(all_bars)
+        net_move_macro = round((last_c - all_bars[0][0]) / atr_safe, 2)
+        prior_bars = all_bars[:-1]
+        prior_hi = max(b[1] for b in prior_bars)
+        prior_lo = min(b[2] for b in prior_bars)
+        if last_c > prior_hi:
+            brk_status = f"Breakout PHÁ ĐỈNH {len(prior_bars)} nến ({prior_hi:.2f})"
+        elif last_c < prior_lo:
+            brk_status = f"Breakout PHÁ ĐÁY {len(prior_bars)} nến ({prior_lo:.2f})"
+        elif pos_pct >= 80:
+            brk_status = "Áp sát đỉnh hộp"
+        elif pos_pct <= 20:
+            brk_status = "Áp sát đáy hộp"
+        else:
+            brk_status = "Trong hộp biên độ"
+        macro_info = {
+            "total_bars": len(all_bars),
+            "structure": macro_struct,
+            "swing_high": round(sw_hi, 2),
+            "swing_low": round(sw_lo, 2),
+            "range_atr": round(sw_rng / atr_safe, 2),
+            "range_pos_pct": pos_pct,
+            "bull_vs_bear": f"{bull_cnt}U/{bear_cnt}D",
+            "net_move_atr": net_move_macro,
+            "breakout_status": brk_status,
+        }
+        macro_summary = (
+            f"Sóng {len(all_bars)} nến: {macro_struct}, pos={pos_pct:.0f}% hộp "
+            f"[{sw_lo:.1f}–{sw_hi:.1f}], {bull_cnt}U/{bear_cnt}D, {net_move_macro:+.2f} ATR ({brk_status}) | "
+        )
+
     return {
-        "bars_count": len(bars),
+        "bars_count": len(all_bars),
+        "macro_30": macro_info,
         "dir_seq": seq,
         "structure": structure,
         "net_move_atr": net_move_atr,
         "late_vs_early_rng": compression,
         "liquidity_sweep": sweep,
         "ohlc_10bars": ";".join(f"{o:.2f},{h:.2f},{l:.2f},{c:.2f}" for o, h, l, c in bars),
-        "summary": f"{len(bars)} nến [{seq}], {structure}, dịch chuyển {net_move_atr:+.2f} ATR, nén={compression:.2f}x, sweep={sweep}",
+        "summary": (
+            f"{macro_summary}"
+            f"{len(bars)} nến cuối [{seq}], {structure}, dịch chuyển {net_move_atr:+.2f} ATR, nén={compression:.2f}x, sweep={sweep}"
+        ),
     }
 
 
@@ -936,7 +996,7 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
         "mtf_15m": sig.get("mtf_15m"),
         "mtf_60m": sig.get("mtf_60m"),
         "usd_high_news": news_info,
-        "price_action_10bars": pa_ctx,
+        "price_action_context": pa_ctx,
         "major_sr_levels": major_lv,
         "recent_memory": mem_ctx,
     }
@@ -1110,7 +1170,7 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
             judge_txt = ma_res["reason"]
             engine = "AGENTS_PURE"
             if ma_res.get("pa_summary"):
-                reasons.append(f"PA 10 nến: {ma_res['pa_summary']}")
+                reasons.append(f"PA 30 nến: {ma_res['pa_summary']}")
             if ma_res.get("levels_summary"):
                 reasons.append(f"Cản lớn: {ma_res['levels_summary']}")
             if ma_res.get("memory_summary"):
