@@ -79,7 +79,9 @@ class SignalPayload(BaseModel):
     event: str = Field(..., description="BUY | SELL | REV")
     symbol: str = "XAUUSD"
     timeframe: str = "2"
-    entry: float
+    entry: float = 0.0
+    result: Optional[str] = None              # "TP1" | "TP2" | "TP3" | "SL" | "BE" | "SL+" khi event="OUTCOME"
+    price: Optional[float] = None             # giá chạm TP/SL/BE thực tế
     sl: Optional[float] = None
     tp1: Optional[float] = None
     tp2: Optional[float] = None
@@ -1395,8 +1397,109 @@ def health():
     }
 
 
+def _handle_auto_outcome(sig: dict, now_vn: datetime) -> dict:
+    """Tự động khớp thông báo chạm TP1/TP2/TP3/SL/BE từ TradingView vào đúng kèo và ghi outcomes.jsonl."""
+    res = str(sig.get("result") or "").upper().strip()
+    sym = str(sig.get("symbol") or "XAUUSD").upper().replace("/", "")
+    tf = str(sig.get("timeframe") or "").strip()
+    ev_entry = float(sig.get("entry") or 0.0)
+    hit_price = sig.get("price") or ev_entry
+
+    if not res:
+        return {"ok": True, "ignored": "empty_outcome_result"}
+
+    signals = _load_jsonl(SIGNALS_FILE)
+    outcomes_list = _load_jsonl(OUTCOMES_FILE)
+    outcomes_map = {o["signal_id"]: bool(o.get("hit_tp1")) for o in outcomes_list if "signal_id" in o}
+
+    matched = None
+    # Ưu tiên 1: khớp (symbol, timeframe, entry <= $1.2) mới nhất
+    if ev_entry > 0:
+        for s in reversed(signals):
+            s_sym = str(s.get("symbol") or "").upper().replace("/", "")
+            s_tf = str(s.get("timeframe") or "").strip()
+            s_entry = float(s.get("entry") or 0.0)
+            if s_sym == sym and s_tf == tf and s_entry > 0 and abs(s_entry - ev_entry) <= 1.2:
+                matched = s
+                break
+    # Ưu tiên 2: khớp kèo chưa có kết quả mới nhất trên cùng (symbol, timeframe)
+    if matched is None:
+        for s in reversed(signals):
+            s_sym = str(s.get("symbol") or "").upper().replace("/", "")
+            s_tf = str(s.get("timeframe") or "").strip()
+            if s_sym == sym and s_tf == tf and s.get("signal_id") not in outcomes_map:
+                matched = s
+                break
+    # Ưu tiên 3 (cho TP2/TP3/SL+/BE): lấy kèo mới nhất trên cùng (symbol, timeframe)
+    if matched is None and res in ("TP2", "TP3", "SL+", "BE"):
+        for s in reversed(signals):
+            s_sym = str(s.get("symbol") or "").upper().replace("/", "")
+            s_tf = str(s.get("timeframe") or "").strip()
+            if s_sym == sym and s_tf == tf:
+                matched = s
+                break
+
+    recorded = False
+    matched_sid = matched.get("signal_id") if matched else None
+    matched_dir = f"{matched.get('event')} " if matched else ""
+    matched_ai = f"{matched.get('decision')} ({matched.get('score')}%)" if matched else "Không khớp kèo cũ"
+
+    if matched_sid and matched_sid not in outcomes_map:
+        if res in ("TP1", "TP2", "TP3", "SL+"):
+            _append_jsonl(OUTCOMES_FILE, {
+                "signal_id": matched_sid,
+                "hit_tp1": True,
+                "result": res,
+                "auto": True,
+                "price": hit_price,
+                "ts_vn": sig["ts_vn"],
+            })
+            recorded = True
+        elif res == "SL":
+            _append_jsonl(OUTCOMES_FILE, {
+                "signal_id": matched_sid,
+                "hit_tp1": False,
+                "result": res,
+                "auto": True,
+                "price": hit_price,
+                "ts_vn": sig["ts_vn"],
+            })
+            recorded = True
+
+    all_outs = _load_jsonl(OUTCOMES_FILE)
+    total_out = len(all_outs)
+    wins = sum(1 for o in all_outs if o.get("hit_tp1"))
+    wr_txt = f"{wins * 100.0 / total_out:.1f}%" if total_out > 0 else "—"
+
+    icon_map = {"TP1": "✅", "TP2": "🎯", "TP3": "🏆", "SL": "❌", "BE": "🛡️", "SL+": "🛡️"}
+    icon = icon_map.get(res, "📌")
+    title = f"TỰ GHI NHẬN: {res}" if recorded else f"CHẠM {res}"
+    lines = [
+        f"{icon} <b>{title} — {matched_dir}{sym} M{tf}</b>",
+        f"Giá: <code>{hit_price}</code> | Entry kèo: <code>{matched.get('entry') if matched else ev_entry}</code> | Lúc: {sig['ts_vn']} (VN)",
+        f"AI trước đó: {matched_ai}",
+    ]
+    if matched_sid:
+        lines.append(f"ID: <code>{matched_sid}</code> | Đã học: <b>{total_out}</b> lệnh (WR TP1: <b>{wr_txt}</b>)")
+    else:
+        lines.append("⚠️ Chưa tìm thấy kèo mở tương ứng trên server (có thể vừa redeploy).")
+    sent = send_telegram("\n".join(lines))
+    return {
+        "ok": True,
+        "event": "OUTCOME",
+        "result": res,
+        "matched_signal_id": matched_sid,
+        "recorded": recorded,
+        "total_outcomes": total_out,
+        "telegram_sent": sent,
+    }
+
+
 def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
-    if str(sig.get("event", "")).upper() == "REV":
+    ev_up = str(sig.get("event", "")).upper()
+    if ev_up == "OUTCOME":
+        return _handle_auto_outcome(sig, now_vn)
+    if ev_up == "REV":
         msg = (
             f"⚠️ <b>DẤU HIỆU ĐẢO CHIỀU ({sig.get('symbol')} {sig.get('timeframe')}m)</b>\n"
             f"Giá: <code>{sig.get('entry')}</code> | Lúc: {sig['ts_vn']} (VN)"
