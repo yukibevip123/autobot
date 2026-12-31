@@ -42,8 +42,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.vilao.ai/v1").strip().rstrip("/")
-AI_MODEL = os.getenv("AI_MODEL", "gpt-6.3-astra").strip()
-AI_FALLBACK_MODELS = [m.strip() for m in os.getenv("AI_FALLBACK_MODELS", "gpt-6.3-astra,gpt-5.6-terra").split(",") if m.strip()]
+AI_MODEL = os.getenv("AI_MODEL", "claude-sonnet-5-6").strip()
+AI_FALLBACK_MODELS = [m.strip() for m in os.getenv("AI_FALLBACK_MODELS", "claude-sonnet-5-6,claude-opus-5-6,gpt-6.3-astra").split(",") if m.strip()]
 USE_HEURISTIC = os.getenv("USE_HEURISTIC", "false").strip().lower() == "true"
 _ACTIVE_AI_MODEL = AI_MODEL
 _MODELS_CACHE: dict = {"ts": 0.0, "models": []}
@@ -2053,6 +2053,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div style="display:flex;gap:6px;flex-wrap:wrap" id="tfBtns">
         <button class="btn" data-tf="2" onclick="setTF('2')">M2</button>
         <button class="btn active" data-tf="3" onclick="setTF('3')">M3</button>
+        <button class="btn" data-tf="5" onclick="setTF('5')">M5</button>
         <button class="btn" data-tf="6" onclick="setTF('6')">M6</button>
         <button class="btn" data-tf="15" onclick="setTF('15')">M15</button>
         <button class="btn" data-tf="60" onclick="setTF('60')">H1</button>
