@@ -45,6 +45,11 @@ AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.vilao.ai/v1").strip().rstrip
 AI_MODEL = os.getenv("AI_MODEL", "claude-sonnet-5-6").strip()
 AI_FALLBACK_MODELS = [m.strip() for m in os.getenv("AI_FALLBACK_MODELS", "claude-sonnet-5-6,claude-opus-5-6,gpt-6.3-astra").split(",") if m.strip()]
 USE_HEURISTIC = os.getenv("USE_HEURISTIC", "false").strip().lower() == "true"
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+_PG_READY = False
+_PG_ERROR = ""
 _ACTIVE_AI_MODEL = AI_MODEL
 _MODELS_CACHE: dict = {"ts": 0.0, "models": []}
 _LAST_FAILOVER_NOTICE: dict = {"pair": "", "ts": 0.0}
@@ -146,17 +151,124 @@ class RedeemKeyPayload(BaseModel):
     key: str
 
 
-def _load_users() -> dict:
-    if not USERS_FILE.exists():
+def _pg_connect():
+    import psycopg2
+    url = DATABASE_URL
+    if "sslmode=" not in url and "localhost" not in url and "127.0.0.1" not in url:
+        return psycopg2.connect(url, sslmode="require", connect_timeout=8)
+    return psycopg2.connect(url, connect_timeout=8)
+
+
+def _init_pg() -> bool:
+    """Tạo bảng Postgres tự động khi có DATABASE_URL (tương thích Neon / Supabase / Render Postgres)."""
+    global _PG_READY, _PG_ERROR
+    if not DATABASE_URL:
+        return False
+    if _PG_READY:
+        return True
+    try:
+        conn = _pg_connect()
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS autobot_signals (
+                            id SERIAL PRIMARY KEY,
+                            signal_id TEXT,
+                            ts_vn TEXT,
+                            payload JSONB NOT NULL,
+                            created_at TIMESTAMPTZ DEFAULT NOW()
+                        )
+                        """
+                    )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS autobot_outcomes (
+                            id SERIAL PRIMARY KEY,
+                            signal_id TEXT,
+                            hit_tp1 BOOLEAN,
+                            result TEXT,
+                            auto_flag BOOLEAN,
+                            ts_vn TEXT,
+                            payload JSONB NOT NULL,
+                            created_at TIMESTAMPTZ DEFAULT NOW()
+                        )
+                        """
+                    )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS autobot_kv (
+                            store_key TEXT PRIMARY KEY,
+                            value JSONB NOT NULL,
+                            updated_at TIMESTAMPTZ DEFAULT NOW()
+                        )
+                        """
+                    )
+            _PG_READY = True
+            _PG_ERROR = ""
+            return True
+        finally:
+            conn.close()
+    except Exception as exc:
+        _PG_ERROR = f"{type(exc).__name__}: {str(exc)[:160]}"
+        print(f"[PG INIT WARN] {_PG_ERROR}")
+        return False
+
+
+def _kv_load(store_key: str, fallback_file: Path) -> dict:
+    if _init_pg():
+        try:
+            conn = _pg_connect()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT value FROM autobot_kv WHERE store_key = %s", (store_key,))
+                    row = cur.fetchone()
+                    if row and isinstance(row[0], dict):
+                        return row[0]
+                    return {}
+            finally:
+                conn.close()
+        except Exception as exc:
+            print(f"[PG KV LOAD WARN] {store_key}: {exc}")
+    if not fallback_file.exists():
         return {}
     try:
-        return json.loads(USERS_FILE.read_text(encoding="utf-8"))
+        return json.loads(fallback_file.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
 
+def _kv_save(store_key: str, data: dict, fallback_file: Path) -> None:
+    if _init_pg():
+        try:
+            conn = _pg_connect()
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            INSERT INTO autobot_kv (store_key, value, updated_at)
+                            VALUES (%s, %s::jsonb, NOW())
+                            ON CONFLICT (store_key) DO UPDATE
+                            SET value = EXCLUDED.value, updated_at = NOW()
+                            """,
+                            (store_key, json.dumps(data, ensure_ascii=False)),
+                        )
+                return
+            finally:
+                conn.close()
+        except Exception as exc:
+            print(f"[PG KV SAVE WARN] {store_key}: {exc}")
+    fallback_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_users() -> dict:
+    return _kv_load("users", USERS_FILE)
+
+
 def _save_users(data: dict) -> None:
-    USERS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _kv_save("users", data, USERS_FILE)
 
 
 def _hash_password(password: str, salt: Optional[str] = None) -> str:
@@ -220,16 +332,11 @@ class UpdateKeyPayload(BaseModel):
 
 
 def _load_keys() -> dict:
-    if not KEYS_FILE.exists():
-        return {}
-    try:
-        return json.loads(KEYS_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return _kv_load("keys", KEYS_FILE)
 
 
 def _save_keys(data: dict) -> None:
-    KEYS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _kv_save("keys", data, KEYS_FILE)
 
 
 def _sign_token(raw_key: str) -> str:
@@ -284,11 +391,62 @@ def _check_secret(secret: Optional[str]) -> None:
 
 
 def _append_jsonl(path: Path, row: dict) -> None:
+    if _init_pg():
+        try:
+            conn = _pg_connect()
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        raw = json.dumps(row, ensure_ascii=False)
+                        if path == SIGNALS_FILE:
+                            cur.execute(
+                                "INSERT INTO autobot_signals (signal_id, ts_vn, payload) VALUES (%s, %s, %s::jsonb)",
+                                (row.get("signal_id"), row.get("ts_vn"), raw),
+                            )
+                        elif path == OUTCOMES_FILE:
+                            cur.execute(
+                                "INSERT INTO autobot_outcomes (signal_id, hit_tp1, result, auto_flag, ts_vn, payload) VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
+                                (
+                                    row.get("signal_id"),
+                                    bool(row.get("hit_tp1")),
+                                    row.get("result"),
+                                    bool(row.get("auto", False)),
+                                    row.get("ts_vn"),
+                                    raw,
+                                ),
+                            )
+                return
+            finally:
+                conn.close()
+        except Exception as exc:
+            print(f"[PG APPEND WARN] {path.name}: {exc}")
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def _load_jsonl(path: Path) -> list[dict]:
+    if _init_pg():
+        try:
+            conn = _pg_connect()
+            try:
+                with conn.cursor() as cur:
+                    if path == SIGNALS_FILE:
+                        cur.execute("SELECT payload FROM autobot_signals ORDER BY id ASC")
+                    elif path == OUTCOMES_FILE:
+                        cur.execute("SELECT payload FROM autobot_outcomes ORDER BY id ASC")
+                    else:
+                        return []
+                    rows = []
+                    for (val,) in cur.fetchall():
+                        if isinstance(val, dict):
+                            rows.append(val)
+                        elif isinstance(val, str):
+                            rows.append(json.loads(val))
+                    return rows
+            finally:
+                conn.close()
+        except Exception as exc:
+            print(f"[PG LOAD WARN] {path.name}: {exc}")
     if not path.exists():
         return []
     rows = []
@@ -1388,10 +1546,13 @@ def send_telegram(text: str) -> bool:
 
 @app.get("/health")
 def health():
+    pg_ok = _init_pg() if DATABASE_URL else False
     return {
         "ok": True,
         "active_model": _ACTIVE_AI_MODEL,
         "use_heuristic": USE_HEURISTIC,
+        "storage": "postgres" if pg_ok else "local_jsonl",
+        "pg_error": _PG_ERROR if (DATABASE_URL and not pg_ok) else None,
         "signals_logged": len(_load_jsonl(SIGNALS_FILE)),
         "outcomes_logged": len(_load_jsonl(OUTCOMES_FILE)),
     }
@@ -1944,6 +2105,7 @@ def api_signals(request: Request):
     return {
         "ok": True,
         "model": _ACTIVE_AI_MODEL,
+        "storage": "postgres" if (_init_pg() if DATABASE_URL else False) else "local_jsonl",
         "is_admin": is_admin,
         "expires_at": exp_iso,
         "stats": {
@@ -2198,7 +2360,7 @@ function render(){
   const expLabel = cachedData.is_admin ? 'Admin' : (cachedData.expires_at ? 'HSD: ' + cachedData.expires_at.slice(0,16).replace('T',' ') + ' VN' : 'Key vĩnh viễn');
   document.getElementById('adminBtn').style.display = cachedData.is_admin ? 'inline-block' : 'none';
   document.getElementById('subtitle').textContent =
-    `Model: ${cachedData.model} · Engine: ${st.ml_ready ? 'ML+AGENTS' : 'HEURISTIC+AGENTS'} · ${expLabel}`;
+    `Model: ${cachedData.model} · Engine: ${st.ml_ready ? 'ML+AGENTS' : 'AGENTS_PURE'} · DB: ${cachedData.storage==='postgres'?'Postgres (vĩnh viễn)':'File tạm'} · ${expLabel}`;
   const nb = document.getElementById('newsBanner');
   if(nw.in_window){
     const w = nw.minutes_away>=0 ? `sau ${nw.minutes_away} phút` : `đã ra ${Math.abs(nw.minutes_away)} phút trước`;
