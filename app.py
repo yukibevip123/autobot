@@ -2144,8 +2144,9 @@ def api_push_mt5_candles(payload: MT5CandlesPayload):
         if tf_k not in _MT5_ALLOWED_TFS or not isinstance(bars, list):
             continue
         cur = _MT5_FEED["candles"].get(tf_k, [])
-        _MT5_FEED["candles"][tf_k] = _merge_mt5_bars(cur, bars, limit=260)
+        _MT5_FEED["candles"][tf_k] = _merge_mt5_bars(cur, bars, limit=600)
         updated_tfs.append(tf_k)
+    need_init = any(len(_MT5_FEED["candles"].get(t, [])) < 120 for t in _MT5_ALLOWED_TFS)
     # Lưu snapshot vào Postgres định kỳ mỗi 30s (nếu đã gắn DATABASE_URL)
     if DATABASE_URL and (now_ts - _MT5_PG_SAVE_TS >= 30.0) and _init_pg():
         _MT5_PG_SAVE_TS = now_ts
@@ -2153,7 +2154,7 @@ def api_push_mt5_candles(payload: MT5CandlesPayload):
             _kv_save("mt5_feed", _MT5_FEED, DATA_DIR / "mt5_feed.json")
         except Exception:
             pass
-    return {"ok": True, "updated_tfs": updated_tfs, "updated_vn": _MT5_FEED["updated_vn"]}
+    return {"ok": True, "updated_tfs": updated_tfs, "updated_vn": _MT5_FEED["updated_vn"], "need_init": need_init}
 
 
 @app.get("/api/mt5/candles")
@@ -2664,6 +2665,8 @@ function ensureLWChart(){
   lwVol = lwChart.addHistogramSeries({
     priceFormat:{ type:'volume' },
     priceScaleId:'vol',
+    lastValueVisible:false,
+    priceLineVisible:false,
     color:'rgba(56,189,248,0.28)'
   });
   lwChart.priceScale('vol').applyOptions({ scaleMargins:{ top:0.82, bottom:0 } });
@@ -2743,9 +2746,10 @@ async function pollMt5Candles(){
       if(ic) ic.style.display = 'none';
     }
     updatePriceLines();
-    if(lwFittedKey !== (d.symbol + ':' + curTF)){
-      lwChart.timeScale().fitContent();
-      lwFittedKey = d.symbol + ':' + curTF;
+    if(lwFittedKey !== (d.symbol + ':' + curTF) || cData.length < 40){
+      const vis = Math.min(cData.length, 130);
+      lwChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, cData.length - vis), to: cData.length + 6 });
+      if(cData.length >= 40) lwFittedKey = d.symbol + ':' + curTF;
     }
   }catch(e){}
 }
