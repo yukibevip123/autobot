@@ -2620,8 +2620,8 @@ DASHBOARD_HTML = """<!doctype html>
           <span class="chip" id="mt5IndChip" style="display:none"></span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-          <button class="chk-btn on" id="indToggleBtn" onclick="toggleInd()">✓ PRIME EMA/DI</button>
-          <button class="chk-btn on" id="srToggleBtn" onclick="toggleSR()">✓ S/R Pivot</button>
+          <button class="chk-btn on" id="indToggleBtn" onclick="toggleInd()">✓ EMA/DI</button>
+          <button class="chk-btn on" id="srToggleBtn" onclick="toggleSR()">S/R: Gọn</button>
           <div class="seg" id="srcBtns">
             <button class="btn active" data-src="mt5" onclick="setSource('mt5')">MT5</button>
             <button class="btn" data-src="tv" onclick="setSource('tv')">TV</button>
@@ -2712,7 +2712,7 @@ let curFilter = 'ALL';
 let curTF = '3';
 let curSource = 'mt5';
 let showInd = true;
-let showSR = true;
+let srMode = 'clean'; // 'clean' (4 mức chính) | 'full' (8 mức) | 'off'
 let cachedData = null;
 let h1BarsCache = [];
 let lwSrLines = [];
@@ -2745,9 +2745,12 @@ function destroyLW(){
   const sl = document.getElementById('srLabelsLayer'); if(sl) sl.innerHTML = '';
 }
 function toggleSR(){
-  showSR = !showSR;
+  srMode = srMode === 'clean' ? 'full' : (srMode === 'full' ? 'off' : 'clean');
   const b = document.getElementById('srToggleBtn');
-  if(b){ b.classList.toggle('on', showSR); b.textContent = showSR ? '✓ S/R Pivot' : '☐ S/R Pivot'; }
+  if(b){
+    b.classList.toggle('on', srMode !== 'off');
+    b.textContent = srMode === 'clean' ? 'S/R: Gọn' : (srMode === 'full' ? 'S/R: Đủ' : 'S/R: Tắt');
+  }
   if(curSource === 'mt5'){
     updatePriceLines();
     renderSRLeftLabels();
@@ -2766,47 +2769,42 @@ function computeSRLevels(curBars){
   const S1 = 2 * P - H;
   const R2 = P + R;
   const S2 = P - R;
-  const R3 = H + 2 * (P - L);
-  const S3 = L - 2 * (H - P);
   const maLen = Math.min(30, src.length);
   const ma30 = src.slice(-maLen).reduce((a, b) => a + Number(b.close), 0) / maLen;
   const lastPx = Number((curBars[curBars.length - 1] || src[src.length - 1]).close);
   const out = [
-    { key:'R3', label:'R3', price:R3, color:'#d97706', text:'#09090b', style:2 },
-    { key:'PDH', label:'PDH', price:H, color:'#06b6d4', text:'#041016', style:0 },
-    { key:'R2', label:'R2', price:R2, color:'#facc15', text:'#09090b', style:2 },
-    { key:'R1', label:'R1', price:R1, color:'#84cc16', text:'#09090b', style:2 },
-    { key:'PIVOT', label:'PIVOT', price:P, color:'#e5e7eb', text:'#09090b', style:3 },
-    { key:'MA30', label:`MA30`, price:ma30, color:'#f97316', text:'#09090b', style:1 },
-    { key:'S1', label:'S1', price:S1, color:'#84cc16', text:'#09090b', style:2 },
-    { key:'PDL', label:'PDL', price:L, color:'#06b6d4', text:'#041016', style:0 },
-    { key:'S2', label:'S2', price:S2, color:'#facc15', text:'#09090b', style:2 },
-    { key:'S3', label:'S3', price:S3, color:'#d97706', text:'#09090b', style:2 },
+    { key:'PDH', label:'PDH', price:H, color:'rgba(56,189,248,0.75)', text:'#041016', style:0, core:true },
+    { key:'R2', label:'R2', price:R2, color:'rgba(245,197,66,0.55)', text:'#09090b', style:2, core:false },
+    { key:'R1', label:'R1', price:R1, color:'rgba(132,204,22,0.55)', text:'#09090b', style:2, core:false },
+    { key:'PIVOT', label:'PIVOT', price:P, color:'rgba(229,231,235,0.55)', text:'#09090b', style:3, core:true },
+    { key:'MA30', label:'MA30', price:ma30, color:'rgba(249,115,22,0.72)', text:'#09090b', style:2, core:true },
+    { key:'S1', label:'S1', price:S1, color:'rgba(132,204,22,0.55)', text:'#09090b', style:2, core:false },
+    { key:'PDL', label:'PDL', price:L, color:'rgba(56,189,248,0.75)', text:'#041016', style:0, core:true },
+    { key:'S2', label:'S2', price:S2, color:'rgba(245,197,66,0.55)', text:'#09090b', style:2, core:false },
   ];
-  // Update sidebar nearest R / S
   const above = out.filter(x => x.price > lastPx + 0.15).sort((a,b) => a.price - b.price);
   const below = out.filter(x => x.price < lastPx - 0.15).sort((a,b) => b.price - a.price);
   const re = document.getElementById('smcRes');
   const su = document.getElementById('smcSup');
-  if(re) re.textContent = above.length ? `${above[0].label} ${above[0].price.toFixed(2)} (+${(above[0].price-lastPx).toFixed(2)})` : 'Thoáng trên';
-  if(su) su.textContent = below.length ? `${below[0].label} ${below[0].price.toFixed(2)} (-${(lastPx-below[0].price).toFixed(2)})` : 'Thoáng dưới';
+  if(re) re.textContent = above.length ? `${above[0].label} ${above[0].price.toFixed(1)}` : 'Thoáng';
+  if(su) su.textContent = below.length ? `${below[0].label} ${below[0].price.toFixed(1)}` : 'Thoáng';
   return out;
 }
 function renderSRLeftLabels(){
   const layer = document.getElementById('srLabelsLayer');
   if(!layer) return;
-  if(!showSR || !lwCandle || !curSrLevels.length || curSource !== 'mt5'){ layer.innerHTML = ''; return; }
+  // Chỉ hiện nhãn lề trái khi chọn chế độ "S/R: Đủ" — mặc định "Gọn" để biểu đồ thoáng mắt
+  if(srMode !== 'full' || !lwCandle || !curSrLevels.length || curSource !== 'mt5'){ layer.innerHTML = ''; return; }
   const h = layer.clientHeight || 340;
   const placed = [];
   let html = '';
-  // Draw prioritized levels (avoid pill overlap)
   const items = curSrLevels.map(lv => ({ ...lv, y: lwCandle.priceToCoordinate(lv.price) }))
-    .filter(x => x.y !== null && x.y >= 16 && x.y <= h - 8)
+    .filter(x => x.y !== null && x.y >= 22 && x.y <= h - 10)
     .sort((a, b) => a.y - b.y);
   for(const it of items){
-    if(placed.some(py => Math.abs(py - it.y) < 17)) continue;
+    if(placed.some(py => Math.abs(py - it.y) < 20)) continue;
     placed.push(it.y);
-    html += `<div style="position:absolute;left:4px;top:${Math.round(it.y - 8)}px;background:${it.color};color:${it.text};font-size:9.5px;font-weight:800;padding:1px 5px;border-radius:3px;line-height:1.3;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.55)">${it.label} · ${it.price.toFixed(2)}</div>`;
+    html += `<div style="position:absolute;left:4px;top:${Math.round(it.y - 8)}px;background:${it.color};color:${it.text};font-size:9px;font-weight:800;padding:1px 5px;border-radius:3px;line-height:1.3;white-space:nowrap">${it.label}</div>`;
   }
   layer.innerHTML = html;
 }
@@ -2827,7 +2825,7 @@ function toggleFS(){
 function toggleInd(){
   showInd = !showInd;
   const b = document.getElementById('indToggleBtn');
-  if(b){ b.classList.toggle('on', showInd); b.textContent = showInd ? '✓ PRIME EMA/DI' : '☐ PRIME EMA/DI'; }
+  if(b){ b.classList.toggle('on', showInd); b.textContent = showInd ? '✓ EMA/DI' : '☐ EMA/DI'; }
   if(curSource === 'mt5'){
     if(!showInd){
       if(lwEmaF) lwEmaF.setData([]);
@@ -3024,8 +3022,9 @@ function updatePriceLines(){
   for(const ln of lwSrLines){ try{ lwCandle.removePriceLine(ln); }catch(e){} }
   lwSrLines = [];
   // Draw S/R Pivot levels first (so ENTRY/SL/TP stand out on top)
-  if(showSR && curSrLevels.length){
-    for(const lv of curSrLevels){
+  if(srMode !== 'off' && curSrLevels.length){
+    const drawn = srMode === 'full' ? curSrLevels : curSrLevels.filter(lv => lv.core);
+    for(const lv of drawn){
       lwSrLines.push(lwCandle.createPriceLine({
         price: Number(lv.price), color: lv.color,
         lineWidth: 1, lineStyle: lv.style,
@@ -3072,7 +3071,7 @@ function ensureLWChart(){
   lwChart = LightweightCharts.createChart(box, {
     ...baseOpt,
     width: box.clientWidth || 800, height: box.clientHeight || 365,
-    watermark: { visible:true, fontSize:42, horzAlign:'center', vertAlign:'center', color:'rgba(245,197,66,0.06)', text:'AUTOBOT PRIME' },
+    watermark: { visible:true, fontSize:36, horzAlign:'center', vertAlign:'center', color:'rgba(245,197,66,0.035)', text:'AUTOBOT PRIME' },
     rightPriceScale: { borderColor:'rgba(245,197,66,0.20)', scaleMargins:{ top:0.08, bottom:0.16 } },
     localization: { priceFormatter: p => Number(p).toFixed(2) }
   });
