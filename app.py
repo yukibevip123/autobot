@@ -2131,77 +2131,211 @@ DASHBOARD_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>AUTOBOT PRIME · AI Multi-Agent Dashboard</title>
 <style>
-  :root{--bg:#0b0f17;--card:#131a26;--card2:#1a2333;--line:#243044;--txt:#e6edf7;--muted:#8ea0bc;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--blue:#38bdf8}
+  :root{
+    --bg:#06090f;--bg2:#0a101b;
+    --card:rgba(16,22,34,.92);--card2:rgba(22,31,47,.88);
+    --line:rgba(148,163,184,.14);--line-hi:rgba(148,163,184,.26);
+    --txt:#eef2f9;--muted:#8a9bb5;
+    --gold:#f5c542;--gold-soft:rgba(245,197,66,.14);
+    --green:#22c55e;--amber:#f59e0b;--red:#ef4444;--blue:#38bdf8;--violet:#a78bfa;
+  }
   *{box-sizing:border-box}
-  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:16px}
-  .wrap{max-width:1080px;margin:0 auto}
-  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
-  .title{display:flex;align-items:center;gap:10px}
-  .dot{width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green)}
-  h1{font-size:20px;margin:0}
+  body{
+    margin:0;min-height:100vh;color:var(--txt);padding:18px 16px 40px;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background:
+      radial-gradient(900px 420px at 12% -8%,rgba(245,197,66,.10),transparent 62%),
+      radial-gradient(820px 380px at 88% -6%,rgba(56,189,248,.10),transparent 60%),
+      radial-gradient(640px 360px at 50% 100%,rgba(34,197,94,.05),transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1160px;margin:0 auto}
+  /* Header */
+  header{
+    display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;
+    padding:16px 18px;margin-bottom:16px;border-radius:16px;
+    background:linear-gradient(180deg,rgba(20,28,43,.92),rgba(13,18,29,.90));
+    border:1px solid var(--line-hi);
+    box-shadow:0 12px 36px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.06);
+  }
+  .title{display:flex;align-items:center;gap:13px}
+  .logo{
+    width:42px;height:42px;border-radius:12px;display:grid;place-items:center;flex-shrink:0;
+    background:linear-gradient(135deg,rgba(245,197,66,.22),rgba(56,189,248,.16));
+    border:1px solid rgba(245,197,66,.42);
+    font-size:19px;box-shadow:0 0 22px rgba(245,197,66,.18);
+  }
+  h1{font-size:18px;margin:0;letter-spacing:-.01em;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .brand-gold{background:linear-gradient(90deg,#fde68a,#f5c542,#38bdf8);-webkit-background-clip:text;color:transparent;font-weight:800}
+  .live-chip{
+    display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:700;letter-spacing:.06em;
+    color:#4ade80;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.32);
+    padding:2px 7px;border-radius:99px;text-transform:uppercase;
+  }
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);animation:pulse 1.8s infinite}
+  @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.85)}}
+  .meta-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center}
+  .chip{
+    display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;
+    padding:2px 8px;border-radius:6px;color:var(--muted);
+    background:rgba(255,255,255,.04);border:1px solid var(--line);
+  }
+  .chip.ok{color:#4ade80;border-color:rgba(34,197,94,.28);background:rgba(34,197,94,.08)}
+  .chip.warn{color:#fcd34d;border-color:rgba(245,158,11,.28);background:rgba(245,158,11,.08)}
+  .chip.blue{color:#7dd3fc;border-color:rgba(56,189,248,.28);background:rgba(56,189,248,.08)}
   .sub{font-size:12px;color:var(--muted)}
-  .btn{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px}
-  .btn:hover{border-color:var(--blue)}
-  .btn.active{background:#0ea5e922;border-color:var(--blue);color:var(--blue)}
-  .banner{background:#f59e0b1a;border:1px solid #f59e0b55;color:#fcd34d;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-size:13px}
-  .banner.danger{background:#ef444422;border-color:#ef444488;color:#fca5a5}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
-  .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-  .kpi .lbl{font-size:12px;color:var(--muted);margin-bottom:4px}
-  .kpi .val{font-size:22px;font-weight:700}
-  .bar{height:6px;background:var(--card2);border-radius:99px;overflow:hidden;margin-top:6px}
-  .bar>div{height:100%;background:linear-gradient(90deg,var(--blue),var(--green))}
-  .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
-  .sig{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
-  .sig-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
-  .pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;padding:3px 9px;border-radius:99px}
-  .pill.enter{background:#22c55e22;color:#4ade80;border:1px solid #22c55e55}
-  .pill.watch{background:#f59e0b22;color:#fbbf24;border:1px solid #f59e0b55}
-  .pill.skip{background:#ef444422;color:#f87171;border:1px solid #ef444455}
-  .pill.side-buy{background:#38bdf822;color:#7dd3fc}
-  .pill.side-sell{background:#f43f5e22;color:#fda4af}
-  .score{font-size:20px;font-weight:800}
-  .levels{display:flex;flex-wrap:wrap;gap:14px;margin:10px 0;font-size:13px;color:var(--muted)}
-  .levels b{color:var(--txt);font-weight:600}
-  .agents{display:grid;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13px;line-height:1.45}
-  .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
-  .btn-tp{border-color:#22c55e66;color:#4ade80}
-  .btn-sl{border-color:#ef444466;color:#f87171}
+  /* Buttons */
+  .btn{
+    background:rgba(255,255,255,.04);border:1px solid var(--line-hi);color:var(--txt);
+    padding:7px 12px;border-radius:9px;cursor:pointer;font-size:12.5px;font-weight:600;
+    transition:all .16s ease;display:inline-flex;align-items:center;gap:5px;
+  }
+  .btn:hover{background:rgba(255,255,255,.09);border-color:rgba(56,189,248,.55);transform:translateY(-1px)}
+  .btn.active{background:linear-gradient(135deg,rgba(56,189,248,.22),rgba(14,165,233,.12));border-color:var(--blue);color:#e0f2fe;box-shadow:0 0 14px rgba(56,189,248,.16)}
+  .btn-key{border-color:rgba(245,197,66,.45);color:#fde68a;background:rgba(245,197,66,.08)}
+  .btn-key:hover{border-color:var(--gold);background:rgba(245,197,66,.16)}
+  .btn-adm{border-color:rgba(167,139,250,.45);color:#ddd6fe;background:rgba(167,139,250,.09)}
+  /* News Banner */
+  .banner{
+    display:flex;align-items:center;gap:9px;
+    background:linear-gradient(90deg,rgba(245,158,11,.13),rgba(245,158,11,.05));
+    border:1px solid rgba(245,158,11,.36);color:#fde68a;
+    padding:10px 14px;border-radius:12px;margin-bottom:14px;font-size:13px;
+  }
+  .banner.danger{
+    background:linear-gradient(90deg,rgba(239,68,68,.20),rgba(239,68,68,.07));
+    border-color:rgba(239,68,68,.55);color:#fecaca;
+    box-shadow:0 0 20px rgba(239,68,68,.12);
+  }
+  /* KPI Grid */
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:11px;margin-bottom:16px}
+  .kpi{
+    position:relative;overflow:hidden;border-radius:14px;padding:14px 15px;
+    background:var(--card);border:1px solid var(--line);
+    box-shadow:0 8px 24px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.04);
+    transition:transform .16s ease,border-color .16s ease;
+  }
+  .kpi:hover{transform:translateY(-2px);border-color:var(--line-hi)}
+  .kpi::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent,var(--blue))}
+  .kpi .lbl{font-size:11.5px;color:var(--muted);margin-bottom:6px;font-weight:600;letter-spacing:.02em;text-transform:uppercase}
+  .kpi .val{font-size:25px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+  .kpi .hint{font-size:11.5px;color:var(--muted);margin-top:4px}
+  .bar{height:6px;background:rgba(255,255,255,.07);border-radius:99px;overflow:hidden;margin-top:8px}
+  .bar>div{height:100%;border-radius:99px;background:linear-gradient(90deg,#38bdf8,#22c55e);transition:width .4s ease}
+  /* Cards & Chart */
+  .panel{
+    background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:16px;
+    box-shadow:0 12px 30px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.05);
+  }
+  .seg{display:inline-flex;gap:4px;padding:4px;border-radius:11px;background:rgba(6,9,15,.65);border:1px solid var(--line);flex-wrap:wrap}
+  .seg .btn{border:1px solid transparent;background:transparent;padding:5px 10px;border-radius:7px;font-size:12px}
+  .seg .btn:hover{transform:none;background:rgba(255,255,255,.06);border-color:transparent}
+  .seg .btn.active{background:rgba(56,189,248,.18);border-color:rgba(56,189,248,.5);color:#e0f2fe}
+  .filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px}
+  /* Signal Cards */
+  .sig{
+    position:relative;overflow:hidden;background:var(--card);border:1px solid var(--line);
+    border-radius:15px;padding:15px 16px 15px 19px;margin-bottom:12px;
+    box-shadow:0 8px 24px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.04);
+    transition:border-color .16s ease,transform .16s ease;
+  }
+  .sig:hover{border-color:var(--line-hi);transform:translateY(-1px)}
+  .sig::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--bar-c,var(--line))}
+  .sig.st-enter{--bar-c:var(--green)}
+  .sig.st-watch{--bar-c:var(--amber)}
+  .sig.st-skip{--bar-c:var(--red)}
+  .sig-top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+  .pill{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:99px;letter-spacing:.01em}
+  .pill.enter{background:rgba(34,197,94,.16);color:#4ade80;border:1px solid rgba(34,197,94,.38)}
+  .pill.watch{background:rgba(245,158,11,.16);color:#fbbf24;border:1px solid rgba(245,158,11,.38)}
+  .pill.skip{background:rgba(239,68,68,.16);color:#f87171;border:1px solid rgba(239,68,68,.38)}
+  .pill.side-buy{background:rgba(56,189,248,.14);color:#7dd3fc;border:1px solid rgba(56,189,248,.3)}
+  .pill.side-sell{background:rgba(244,63,94,.14);color:#fda4af;border:1px solid rgba(244,63,94,.3)}
+  /* Score Ring */
+  .ring{
+    width:52px;height:52px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;
+    background:conic-gradient(var(--rc) calc(var(--pct) * 1%),rgba(255,255,255,.08) 0);
+    box-shadow:0 0 18px color-mix(in srgb,var(--rc) 24%,transparent);
+  }
+  .ring>span{
+    width:41px;height:41px;border-radius:50%;background:#0c121e;display:grid;place-items:center;
+    font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--rc);
+  }
+  /* Levels Strip */
+  .levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:6px;margin:12px 0}
+  .lv{background:rgba(6,9,15,.55);border:1px solid var(--line);border-radius:9px;padding:6px 9px}
+  .lv span{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}
+  .lv b{display:block;font-size:13px;font-variant-numeric:tabular-nums;margin-top:2px;color:var(--txt)}
+  .lv.lv-entry b{color:#fde68a}
+  .lv.lv-sl b{color:#f87171}
+  .lv.lv-tp b{color:#4ade80}
+  /* Dual View */
+  .dual{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px;margin:8px 0}
+  .dv-box{background:rgba(6,9,15,.58);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .dv-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:5px}
+  .dv-bar{height:4px;background:rgba(255,255,255,.07);border-radius:99px;overflow:hidden;margin-bottom:6px}
+  .dv-bar>div{height:100%;border-radius:99px}
+  .dv-txt{font-size:12px;color:#cbd5e1;line-height:1.45}
+  /* Agents Debate */
+  .agents{display:grid;gap:6px;margin-top:8px}
+  .ag-row{
+    padding:8px 11px;border-radius:9px;font-size:12.5px;line-height:1.48;
+    background:rgba(22,31,47,.62);border:1px solid var(--line);border-left:3px solid var(--ag-c,var(--line));
+  }
+  .ag-bull{--ag-c:var(--green)}
+  .ag-bear{--ag-c:var(--red)}
+  .ag-judge{--ag-c:var(--gold);background:rgba(245,197,66,.06);border-color:rgba(245,197,66,.20)}
+  .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-top:11px;padding-top:10px;border-top:1px solid var(--line)}
+  .btn-tp{border-color:rgba(34,197,94,.45);color:#4ade80;background:rgba(34,197,94,.08)}
+  .btn-sl{border-color:rgba(239,68,68,.45);color:#f87171;background:rgba(239,68,68,.08)}
   details{margin-top:8px;font-size:12px;color:var(--muted)}
-  summary{cursor:pointer;color:var(--blue)}
-  .empty{text-align:center;color:var(--muted);padding:36px 12px;background:var(--card);border:1px dashed var(--line);border-radius:12px}
+  summary{cursor:pointer;color:#7dd3fc;font-weight:600;padding:3px 0}
+  details ul{margin:8px 0 0;padding-left:18px;display:grid;gap:4px}
+  details li{line-height:1.45;color:#cbd5e1}
+  .empty{
+    text-align:center;color:var(--muted);padding:46px 16px;
+    background:var(--card);border:1px dashed var(--line-hi);border-radius:16px;
+  }
+  .empty .ic{font-size:28px;margin-bottom:8px;display:block}
+  @media (max-width:640px){
+    body{padding:12px 10px 30px}
+    header{padding:13px 14px}
+    .grid{grid-template-columns:repeat(2,1fr)}
+    .levels{grid-template-columns:repeat(3,1fr)}
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div class="title">
-      <span class="dot"></span>
+      <div class="logo">⚡</div>
       <div>
-        <h1>AUTOBOT PRIME · AI Multi-Agent</h1>
-        <div class="sub" id="subtitle">Đang tải dữ liệu...</div>
+        <h1><span class="brand-gold">AUTOBOT PRIME</span> <span style="font-weight:600;color:#cbd5e1;font-size:14px">AI Multi-Agent</span> <span class="live-chip"><span class="dot"></span>LIVE</span></h1>
+        <div class="meta-row" id="subtitle"><span class="chip">Đang tải dữ liệu...</span></div>
       </div>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn" id="redeemBtn" style="border-color:#38bdf866;color:#7dd3fc" onclick="redeemKey()">🔑 Nhập Key</button>
-      <button class="btn" id="adminBtn" style="display:none;border-color:#a855f766;color:#d8b4fe" onclick="toggleAdmin()">⚙️ Quản lý Key</button>
+    <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center">
+      <button class="btn btn-key" id="redeemBtn" onclick="redeemKey()">🔑 Nhập Key</button>
+      <button class="btn btn-adm" id="adminBtn" style="display:none" onclick="toggleAdmin()">⚙️ Quản lý Key</button>
       <button class="btn" onclick="loadData()">↻ Làm mới</button>
       <button class="btn" onclick="logout()">Đăng xuất</button>
     </div>
   </header>
 
-  <div id="adminPanel" style="display:none;margin-bottom:16px" class="sig">
+  <div id="adminPanel" style="display:none" class="panel">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
-      <b>🔑 Tạo &amp; Quản lý License Key</b>
-      <span class="sub">Ghi chú: key lưu trong <code>data/keys.json</code> (reset nếu Render restart free).</span>
+      <b style="font-size:14px">🔑 Tạo &amp; Quản lý License Key</b>
+      <span class="sub" id="keyStorageNote">Đang kiểm tra bộ nhớ...</span>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-      <input id="keyNote" placeholder="Ghi chú (vd: Anh Nam, khách Telegram)" style="flex:1;min-width:180px;background:#0b0f17;border:1px solid var(--line);color:var(--txt);padding:8px 10px;border-radius:8px"/>
+      <input id="keyNote" placeholder="Ghi chú (vd: Anh Nam, khách Telegram)" style="flex:1;min-width:190px;background:#070b12;border:1px solid var(--line-hi);color:var(--txt);padding:8px 11px;border-radius:9px;outline:none"/>
       <button class="btn" onclick="createKey(1)">+ 1 ngày</button>
       <button class="btn" onclick="createKey(7)">+ 7 ngày</button>
       <button class="btn" onclick="createKey(30)">+ 1 tháng</button>
       <button class="btn" onclick="createKey(90)">+ 3 tháng</button>
-      <button class="btn" onclick="createKey(0)">+ Vĩnh viễn</button>
+      <button class="btn btn-key" onclick="createKey(0)">+ Vĩnh viễn</button>
     </div>
     <div id="keyList" class="sub">Đang tải danh sách key...</div>
   </div>
@@ -2209,25 +2343,30 @@ DASHBOARD_HTML = """<!doctype html>
   <div id="newsBanner"></div>
   <div class="grid" id="kpis"></div>
 
-  <div class="sig" style="padding:10px;margin-bottom:16px">
-    <div class="sig-top" style="margin-bottom:8px">
-      <div style="font-size:13px;font-weight:700">📈 Biểu đồ trực tiếp OANDA:XAUUSD</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap" id="tfBtns">
-        <button class="btn" data-tf="2" onclick="setTF('2')">M2</button>
-        <button class="btn active" data-tf="3" onclick="setTF('3')">M3</button>
-        <button class="btn" data-tf="5" onclick="setTF('5')">M5</button>
-        <button class="btn" data-tf="6" onclick="setTF('6')">M6</button>
-        <button class="btn" data-tf="15" onclick="setTF('15')">M15</button>
-        <button class="btn" data-tf="60" onclick="setTF('60')">H1</button>
-        <a class="btn" href="https://vn.tradingview.com/chart/SaMrtXwh/" target="_blank" rel="noopener" style="text-decoration:none;border-color:#38bdf866;color:#7dd3fc">Mở TradingView ↗</a>
+  <div class="panel" style="padding:12px">
+    <div class="sig-top" style="margin-bottom:10px">
+      <div style="font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:8px">
+        <span>📈 Biểu đồ trực tiếp</span>
+        <span class="chip blue">OANDA:XAUUSD</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <div class="seg" id="tfBtns">
+          <button class="btn" data-tf="2" onclick="setTF('2')">M2</button>
+          <button class="btn active" data-tf="3" onclick="setTF('3')">M3</button>
+          <button class="btn" data-tf="5" onclick="setTF('5')">M5</button>
+          <button class="btn" data-tf="6" onclick="setTF('6')">M6</button>
+          <button class="btn" data-tf="15" onclick="setTF('15')">M15</button>
+          <button class="btn" data-tf="60" onclick="setTF('60')">H1</button>
+        </div>
+        <a class="btn btn-key" href="https://vn.tradingview.com/chart/SaMrtXwh/" target="_blank" rel="noopener" style="text-decoration:none">Mở TradingView ↗</a>
       </div>
     </div>
-    <div id="tv_chart_wrap" style="height:440px;width:100%;border-radius:8px;overflow:hidden;border:1px solid var(--line)"></div>
-    <div id="activePlan" style="margin-top:10px"></div>
+    <div id="tv_chart_wrap" style="height:450px;width:100%;border-radius:11px;overflow:hidden;border:1px solid var(--line-hi)"></div>
+    <div id="activePlan" style="margin-top:11px"></div>
   </div>
 
   <div class="filters">
-    <div style="display:flex;gap:6px;flex-wrap:wrap" id="filterBtns">
+    <div class="seg" id="filterBtns">
       <button class="btn active" data-f="ALL" onclick="setFilter('ALL')">Tất cả</button>
       <button class="btn" data-f="VÀO LỆNH" onclick="setFilter('VÀO LỆNH')">🟢 VÀO LỆNH</button>
       <button class="btn" data-f="CÂN NHẮC" onclick="setFilter('CÂN NHẮC')">🟡 CÂN NHẮC</button>
@@ -2358,9 +2497,15 @@ function render(){
   const st = cachedData.stats;
   const nw = cachedData.news || {};
   const expLabel = cachedData.is_admin ? 'Admin' : (cachedData.expires_at ? 'HSD: ' + cachedData.expires_at.slice(0,16).replace('T',' ') + ' VN' : 'Key vĩnh viễn');
-  document.getElementById('adminBtn').style.display = cachedData.is_admin ? 'inline-block' : 'none';
-  document.getElementById('subtitle').textContent =
-    `Model: ${cachedData.model} · Engine: ${st.ml_ready ? 'ML+AGENTS' : 'AGENTS_PURE'} · DB: ${cachedData.storage==='postgres'?'Postgres (vĩnh viễn)':'File tạm'} · ${expLabel}`;
+  const isPg = cachedData.storage === 'postgres';
+  document.getElementById('adminBtn').style.display = cachedData.is_admin ? 'inline-flex' : 'none';
+  const kn = document.getElementById('keyStorageNote');
+  if(kn) kn.textContent = isPg ? 'Đã kết nối Postgres — key lưu vĩnh viễn.' : 'Chưa gắn DATABASE_URL — key lưu file tạm (reset khi redeploy).';
+  document.getElementById('subtitle').innerHTML =
+    `<span class="chip blue">🤖 ${esc(cachedData.model)}</span>` +
+    `<span class="chip">${st.ml_ready ? 'ML + AGENTS' : 'AGENTS_PURE'}</span>` +
+    `<span class="chip ${isPg?'ok':'warn'}">${isPg?'🗄️ Postgres (vĩnh viễn)':'⚠️ File tạm'}</span>` +
+    `<span class="chip">${esc(expLabel)}</span>`;
   const nb = document.getElementById('newsBanner');
   if(nw.in_window){
     const w = nw.minutes_away>=0 ? `sau ${nw.minutes_away} phút` : `đã ra ${Math.abs(nw.minutes_away)} phút trước`;
@@ -2368,18 +2513,18 @@ function render(){
   } else if(nw.title){
     const h = Math.abs(nw.minutes_away);
     const w = nw.minutes_away>=0 ? `sau ${h}p` : `cách đây ${h}p`;
-    nb.innerHTML = `<div class="banner">📰 Tin đỏ USD gần nhất: <b>${esc(nw.title)}</b> (${w}) — Ngoài vùng ±45p.</div>`;
+    nb.innerHTML = `<div class="banner">📰 <span>Tin đỏ USD gần nhất: <b>${esc(nw.title)}</b> (${w}) — Ngoài vùng ±45p.</span></div>`;
   } else {
     nb.innerHTML = '';
   }
   const pctML = Math.min(100, Math.round(st.outcomes * 100 / 40));
   document.getElementById('kpis').innerHTML = `
-    <div class="kpi"><div class="lbl">Tổng tín hiệu</div><div class="val">${st.total}</div></div>
-    <div class="kpi"><div class="lbl">🟢 VÀO LỆNH</div><div class="val" style="color:var(--green)">${st.enter}</div></div>
-    <div class="kpi"><div class="lbl">🟡 CÂN NHẮC</div><div class="val" style="color:var(--amber)">${st.watch}</div></div>
-    <div class="kpi"><div class="lbl">🔴 BỎ QUA</div><div class="val" style="color:var(--red)">${st.skip}</div></div>
-    <div class="kpi"><div class="lbl">Winrate thực tế</div><div class="val" style="color:var(--blue)">${st.winrate===null?'—':st.winrate+'%'}</div><div class="sub">${st.wins} TP1 / ${st.losses} SL</div></div>
-    <div class="kpi"><div class="lbl">Tiến độ bật ML</div><div class="val">${st.outcomes}/40</div><div class="bar"><div style="width:${pctML}%"></div></div></div>
+    <div class="kpi" style="--accent:var(--blue)"><div class="lbl">Tổng tín hiệu</div><div class="val">${st.total}</div><div class="hint">Tất cả khung giờ</div></div>
+    <div class="kpi" style="--accent:var(--green)"><div class="lbl">VÀO LỆNH</div><div class="val" style="color:var(--green)">${st.enter}</div><div class="hint">Điểm ≥ 74%</div></div>
+    <div class="kpi" style="--accent:var(--amber)"><div class="lbl">CÂN NHẮC</div><div class="val" style="color:var(--amber)">${st.watch}</div><div class="hint">68% – 73.9%</div></div>
+    <div class="kpi" style="--accent:var(--red)"><div class="lbl">BỎ QUA</div><div class="val" style="color:var(--red)">${st.skip}</div><div class="hint">Điểm &lt; 68%</div></div>
+    <div class="kpi" style="--accent:var(--gold)"><div class="lbl">Winrate TP1</div><div class="val" style="color:#fde68a">${st.winrate===null?'—':st.winrate+'%'}</div><div class="hint">${st.wins} TP1 / ${st.losses} SL</div></div>
+    <div class="kpi" style="--accent:var(--violet)"><div class="lbl">Tiến độ ML</div><div class="val">${st.outcomes}<span style="font-size:15px;color:var(--muted)">/40</span></div><div class="bar"><div style="width:${pctML}%"></div></div></div>
   `;
   const items = cachedData.signals.filter(s => curFilter==='ALL' || s.decision===curFilter);
   const el = document.getElementById('list');
@@ -2387,87 +2532,99 @@ function render(){
   const latest = (cachedData.signals && cachedData.signals.length) ? cachedData.signals[0] : null;
   if(ap){
     if(latest && latest.entry != null && latest.sl != null && latest.tp1 != null){
+      const entN = Number(latest.entry);
       const levels = [
         {k:'TP3', v:latest.tp3, c:'#22c55e'},
         {k:'TP2', v:latest.tp2, c:'#f59e0b'},
         {k:'TP1', v:latest.tp1, c:'#38bdf8'},
-        {k:'ENTRY', v:latest.entry, c:'#e6edf7'},
+        {k:'ENTRY', v:latest.entry, c:'#fde68a'},
         {k:'SL', v:latest.sl, c:'#ef4444'},
       ].filter(x=>x.v!=null);
       const nums = levels.map(x=>Number(x.v));
       const mn = Math.min(...nums), mx = Math.max(...nums), span = Math.max(mx-mn, 0.01);
       const barHtml = levels.map(x=>{
-        const p = Math.round((Number(x.v)-mn)*100/span);
-        return `<div style="display:grid;grid-template-columns:56px 1fr 78px;gap:8px;align-items:center;font-size:12px">
+        const vN = Number(x.v);
+        const p = Math.round((vN-mn)*100/span);
+        const dTxt = x.k==='ENTRY' ? 'Mốc vào' : ((vN-entN>=0?'+':'') + (vN-entN).toFixed(2) + '$');
+        return `<div style="display:grid;grid-template-columns:54px 1fr 82px 62px;gap:8px;align-items:center;font-size:12px">
           <b style="color:${x.c}">${x.k}</b>
-          <div style="height:8px;background:#0b0f17;border-radius:99px;position:relative;border:1px solid var(--line)">
-            <div style="position:absolute;left:${Math.max(0,Math.min(96,p))}%;top:-2px;width:10px;height:10px;border-radius:50%;background:${x.c};transform:translateX(-50%)"></div>
+          <div style="height:8px;background:rgba(6,9,15,.8);border-radius:99px;position:relative;border:1px solid var(--line)">
+            <div style="position:absolute;left:${Math.max(2,Math.min(98,p))}%;top:-2px;width:11px;height:11px;border-radius:50%;background:${x.c};box-shadow:0 0 10px ${x.c};transform:translateX(-50%)"></div>
           </div>
           <span style="text-align:right;font-variant-numeric:tabular-nums"><b>${esc(x.v)}</b></span>
+          <span style="text-align:right;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums">${dTxt}</span>
         </div>`;
       }).join('');
       const dc = latest.decision==='VÀO LỆNH'?'enter':(latest.decision==='CÂN NHẮC'?'watch':'skip');
-      ap.innerHTML = `<div style="background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px">
-        <div class="sig-top" style="margin-bottom:8px">
-          <div style="font-size:13px;font-weight:700">🎯 Mức Entry / SL / TP lệnh mới nhất · ${esc(latest.event)} ${esc(latest.symbol)} M${esc(latest.timeframe)}</div>
+      ap.innerHTML = `<div style="background:rgba(6,9,15,.60);border:1px solid var(--line-hi);border-radius:12px;padding:12px 14px">
+        <div class="sig-top" style="margin-bottom:9px">
+          <div style="font-size:13px;font-weight:700">🎯 Kế hoạch R:R lệnh mới nhất · <span style="color:#fde68a">${esc(latest.event)} ${esc(latest.symbol)} M${esc(latest.timeframe)}</span></div>
           <span class="pill ${dc}">${esc(latest.decision)} · ${latest.score}%</span>
         </div>
-        <div style="display:grid;gap:6px">${barHtml}</div>
+        <div style="display:grid;gap:7px">${barHtml}</div>
       </div>`;
     } else {
-      ap.innerHTML = `<div class="sub" style="padding:6px 2px">🎯 Chưa có lệnh mới nào để vẽ mức <b>Entry / SL / TP1 / TP2 / TP3</b> — sẽ tự hiện ngay khi TradingView bắn tín hiệu.</div>`;
+      ap.innerHTML = `<div class="sub" style="padding:8px 4px">🎯 Chưa có lệnh mới nào để vẽ thước <b>Entry / SL / TP1 / TP2 / TP3</b> — sẽ tự hiện ngay khi TradingView bắn tín hiệu.</div>`;
     }
   }
   if(!items.length){
-    el.innerHTML = `<div class="empty">Chưa có tín hiệu nào khớp bộ lọc. Khi TradingView bắn lệnh về, tín hiệu sẽ tự hiện tại đây!</div>`;
+    el.innerHTML = `<div class="empty"><span class="ic">📡</span><b style="color:var(--txt);display:block;margin-bottom:4px">Đang chờ tín hiệu từ TradingView</b><span class="sub">Khi có kèo khớp bộ lọc trên M2 / M3 / M5 / M6, 3-Agent AI sẽ tự phân tích và hiển thị tại đây.</span></div>`;
     return;
   }
   el.innerHTML = items.map(s => {
     const dc = s.decision==='VÀO LỆNH'?'enter':(s.decision==='CÂN NHẮC'?'watch':'skip');
+    const rc = dc==='enter'?'#22c55e':(dc==='watch'?'#f59e0b':'#ef4444');
     const sc = s.event==='BUY'?'side-buy':'side-sell';
     const hasAg = s.bull || s.bear || s.judge;
+    const pctNum = Math.max(0, Math.min(100, Number(s.score||0)));
+    const regP = s.reg_view ? Math.max(0, Math.min(100, Number(s.reg_view.win_pct||0))) : 0;
+    const haP = s.ha_view ? Math.max(0, Math.min(100, Number(s.ha_view.win_pct||0))) : 0;
     const outBadge = s.outcome==='TP1'
       ? `<span class="pill enter">✅ ĐÃ CHỐT TP1</span>`
       : (s.outcome==='SL' ? `<span class="pill skip">❌ DÍNH SL</span>` : (cachedData.is_admin ? `
-          <button class="btn btn-tp" onclick="markOutcome('${esc(s.signal_id)}',true)">✅ Chạm TP1</button>
-          <button class="btn btn-sl" onclick="markOutcome('${esc(s.signal_id)}',false)">❌ Dính SL</button>
-        ` : `<span class="sub">Đang theo dõi</span>`));
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-tp" onclick="markOutcome('${esc(s.signal_id)}',true)">✅ Chạm TP1</button>
+            <button class="btn btn-sl" onclick="markOutcome('${esc(s.signal_id)}',false)">❌ Dính SL</button>
+          </div>
+        ` : `<span class="sub">⏳ Đang theo dõi</span>`));
     return `
-      <div class="sig">
+      <div class="sig st-${dc}">
         <div class="sig-top">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span class="pill ${dc}">${esc(s.decision)}</span>
             <span class="pill ${sc}">${esc(s.event)} ${esc(s.symbol)} M${esc(s.timeframe)}</span>
-            <span class="sub">${esc(s.ts_vn)} VN · ${esc(s.engine)}</span>
+            <span class="sub">${esc(s.ts_vn)} VN · <code>${esc(s.engine)}</code></span>
           </div>
-          <div class="score" style="color:${dc==='enter'?'var(--green)':(dc==='watch'?'var(--amber)':'var(--red)')}">${s.score}%</div>
+          <div class="ring" style="--rc:${rc};--pct:${pctNum}"><span>${s.score}%</span></div>
         </div>
         <div class="levels">
-          <span>Entry: <b>${esc(s.entry)}</b></span>
-          <span>SL: <b>${esc(s.sl??'—')}</b></span>
-          <span>TP1: <b>${esc(s.tp1??'—')}</b></span>
-          <span>TP2: <b>${esc(s.tp2??'—')}</b></span>
-          <span>TP3: <b>${esc(s.tp3??'—')}</b></span>
-          <span>ADX: <b>${esc(s.adx??'—')}</b></span>
-          <span>RSI: <b>${esc(s.rsi??'—')}</b></span>
+          <div class="lv lv-entry"><span>Entry</span><b>${esc(s.entry)}</b></div>
+          <div class="lv lv-sl"><span>SL</span><b>${esc(s.sl??'—')}</b></div>
+          <div class="lv lv-tp"><span>TP1</span><b>${esc(s.tp1??'—')}</b></div>
+          <div class="lv lv-tp"><span>TP2</span><b>${esc(s.tp2??'—')}</b></div>
+          <div class="lv lv-tp"><span>TP3</span><b>${esc(s.tp3??'—')}</b></div>
+          <div class="lv"><span>ADX</span><b>${esc(s.adx??'—')}</b></div>
+          <div class="lv"><span>RSI</span><b>${esc(s.rsi??'—')}</b></div>
         </div>
-        ${(s.reg_view || s.ha_view) ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
-          <div style="background:#0b0f17;border:1px solid var(--line);border-radius:8px;padding:8px 10px">
-            <div style="font-size:12px;font-weight:700;color:#7dd3fc;margin-bottom:4px">Nến thường (${s.reg_view ? s.reg_view.win_pct+'%' : '—'})</div>
-            <div style="font-size:12px;color:var(--txt);line-height:1.4">${s.reg_view ? esc(s.reg_view.reason) : '—'}</div>
+        ${(s.reg_view || s.ha_view) ? `<div class="dual">
+          <div class="dv-box">
+            <div class="dv-head" style="color:#7dd3fc"><span>Nến thường</span><span>${s.reg_view ? s.reg_view.win_pct+'%' : '—'}</span></div>
+            <div class="dv-bar"><div style="width:${regP}%;background:linear-gradient(90deg,#0284c7,#38bdf8)"></div></div>
+            <div class="dv-txt">${s.reg_view ? esc(s.reg_view.reason) : '—'}</div>
           </div>
-          <div style="background:#0b0f17;border:1px solid var(--line);border-radius:8px;padding:8px 10px">
-            <div style="font-size:12px;font-weight:700;color:#fcd34d;margin-bottom:4px">Nến HA (${s.ha_view ? s.ha_view.win_pct+'%' : '—'})</div>
-            <div style="font-size:12px;color:var(--txt);line-height:1.4">${s.ha_view ? esc(s.ha_view.reason) : '—'}</div>
+          <div class="dv-box">
+            <div class="dv-head" style="color:#fde68a"><span>Nến HA</span><span>${s.ha_view ? s.ha_view.win_pct+'%' : '—'}</span></div>
+            <div class="dv-bar"><div style="width:${haP}%;background:linear-gradient(90deg,#d97706,#f5c542)"></div></div>
+            <div class="dv-txt">${s.ha_view ? esc(s.ha_view.reason) : '—'}</div>
           </div>
         </div>` : ''}
         ${hasAg ? `<div class="agents">
-          <div>🟢 <b>Bull:</b> ${esc(s.bull)}</div>
-          <div>🔴 <b>Bear:</b> ${esc(s.bear)}</div>
-          <div>⚖️ <b>Trọng tài:</b> ${esc(s.judge)}</div>
+          <div class="ag-row ag-bull">🟢 <b>Bull:</b> ${esc(s.bull)}</div>
+          <div class="ag-row ag-bear">🔴 <b>Bear:</b> ${esc(s.bear)}</div>
+          <div class="ag-row ag-judge">⚖️ <b>Trọng tài:</b> ${esc(s.judge)}</div>
         </div>` : ''}
-        <div class="actions">${outBadge}<span class="sub">ID: ${esc(s.signal_id)}</span></div>
-        ${(s.reasons&&s.reasons.length)?`<details><summary>Xem chỉ số & lý do chi tiết (${s.reasons.length})</summary><ul>${s.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul></details>`:''}
+        <div class="actions">${outBadge}<span class="sub" style="font-variant-numeric:tabular-nums">ID: ${esc(s.signal_id)}</span></div>
+        ${(s.reasons&&s.reasons.length)?`<details><summary>Xem chỉ số, PA 30 nến &amp; mô hình (${s.reasons.length})</summary><ul>${s.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul></details>`:''}
       </div>`;
   }).join('');
 }
@@ -2499,25 +2656,44 @@ LOGIN_HTML = """<!doctype html>
 <title>Đăng nhập · AUTOBOT PRIME AI</title>
 <style>
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0f17;color:#e6edf7;padding:16px}
-  .card{width:100%;max-width:400px;background:#131a26;border:1px solid #243044;border-radius:16px;padding:28px 24px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
-  h1{margin:0 0 6px;font-size:21px;text-align:center}
-  p{margin:0 0 18px;font-size:13px;color:#8ea0bc;text-align:center}
-  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
-  .tab{background:#0b0f17;border:1px solid #243044;color:#8ea0bc;padding:9px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer}
-  .tab.active{background:#0ea5e922;border-color:#38bdf8;color:#7dd3fc}
-  input{width:100%;background:#0b0f17;border:1px solid #243044;color:#e6edf7;padding:11px 13px;border-radius:10px;font-size:14px;margin-bottom:10px;outline:none}
-  input:focus{border-color:#38bdf8}
-  .btn-main{width:100%;background:linear-gradient(90deg,#0ea5e9,#22c55e);color:#041016;font-weight:700;border:none;border-radius:10px;padding:12px;font-size:14px;cursor:pointer;margin-top:4px}
-  .err{color:#f87171;font-size:12px;margin-top:10px;text-align:center;min-height:18px}
-  .ok{color:#4ade80;font-size:12px;margin-top:10px;text-align:center}
+  body{
+    margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#eef2f9;
+    background:
+      radial-gradient(640px 360px at 20% 15%,rgba(245,197,66,.13),transparent 62%),
+      radial-gradient(600px 340px at 80% 85%,rgba(56,189,248,.13),transparent 62%),
+      #06090f;
+  }
+  .card{
+    width:100%;max-width:410px;border-radius:20px;padding:32px 26px;
+    background:linear-gradient(180deg,rgba(20,28,43,.94),rgba(11,16,26,.94));
+    border:1px solid rgba(148,163,184,.22);
+    box-shadow:0 24px 64px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.07);
+  }
+  .logo{
+    width:52px;height:52px;margin:0 auto 12px;border-radius:15px;display:grid;place-items:center;font-size:24px;
+    background:linear-gradient(135deg,rgba(245,197,66,.22),rgba(56,189,248,.16));
+    border:1px solid rgba(245,197,66,.42);box-shadow:0 0 28px rgba(245,197,66,.18);
+  }
+  h1{margin:0 0 6px;font-size:22px;text-align:center;font-weight:800;background:linear-gradient(90deg,#fde68a,#f5c542,#38bdf8);-webkit-background-clip:text;color:transparent}
+  p{margin:0 0 20px;font-size:13px;color:#8a9bb5;text-align:center;line-height:1.45}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:4px;border-radius:11px;background:rgba(6,9,15,.72);border:1px solid rgba(148,163,184,.14);margin-bottom:18px}
+  .tab{background:transparent;border:1px solid transparent;color:#8a9bb5;padding:9px;border-radius:8px;font-size:13px;font-weight:700;cursor:pointer;transition:all .15s}
+  .tab.active{background:rgba(56,189,248,.18);border-color:rgba(56,189,248,.48);color:#e0f2fe}
+  input{width:100%;background:rgba(6,9,15,.78);border:1px solid rgba(148,163,184,.2);color:#eef2f9;padding:12px 14px;border-radius:11px;font-size:14px;margin-bottom:11px;outline:none;transition:border-color .15s,box-shadow .15s}
+  input:focus{border-color:#38bdf8;box-shadow:0 0 0 3px rgba(56,189,248,.14)}
+  .btn-main{width:100%;background:linear-gradient(90deg,#f5c542,#38bdf8,#22c55e);color:#041016;font-weight:800;border:none;border-radius:11px;padding:13px;font-size:14px;cursor:pointer;margin-top:4px;box-shadow:0 8px 24px rgba(56,189,248,.22);transition:transform .15s,opacity .15s}
+  .btn-main:hover{transform:translateY(-1px);opacity:.95}
+  .err{color:#f87171;font-size:12px;margin-top:11px;text-align:center;min-height:18px}
+  .ok{color:#4ade80;font-size:12px;margin-top:11px;text-align:center}
   .pane{display:none}.pane.active{display:block}
 </style>
 </head>
 <body>
 <div class="card">
-  <h1>🔐 AUTOBOT PRIME AI</h1>
-  <p>Đăng nhập bằng tài khoản của bạn để vào Dashboard.</p>
+  <div class="logo">⚡</div>
+  <h1>AUTOBOT PRIME AI</h1>
+  <p>Nền tảng phân tích XAUUSD đa Agent<br/>Nến thường · Heikin Ashi · PA 30 nến</p>
   <div class="tabs">
     <button class="tab active" onclick="showTab('login',this)">Đăng nhập</button>
     <button class="tab" onclick="showTab('reg',this)">Đăng ký</button>
@@ -2526,7 +2702,7 @@ LOGIN_HTML = """<!doctype html>
   <form id="pane-login" class="pane active" onsubmit="doAccLogin(event)">
     <input id="liEmail" type="text" placeholder="Email hoặc tên tài khoản" autofocus required/>
     <input id="liPass" type="password" placeholder="Mật khẩu" required/>
-    <button class="btn-main" type="submit">Đăng nhập</button>
+    <button class="btn-main" type="submit">Đăng nhập Dashboard</button>
   </form>
 
   <form id="pane-reg" class="pane" onsubmit="doRegister(event)">
@@ -2579,13 +2755,25 @@ LOCKED_HTML = """<!doctype html>
 <title>Kích hoạt Key · AUTOBOT PRIME AI</title>
 <style>
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0f17;color:#e6edf7;padding:16px}
-  .card{width:100%;max-width:420px;background:#131a26;border:1px solid #243044;border-radius:16px;padding:28px 24px;box-shadow:0 20px 50px rgba(0,0,0,.45);text-align:center}
-  h1{margin:0 0 8px;font-size:20px}
-  p{margin:0 0 18px;font-size:13px;color:#8ea0bc;line-height:1.5}
-  input{width:100%;background:#0b0f17;border:1px solid #243044;color:#e6edf7;padding:11px 13px;border-radius:10px;font-size:14px;margin-bottom:10px;outline:none}
-  .btn-main{width:100%;background:linear-gradient(90deg,#0ea5e9,#22c55e);color:#041016;font-weight:700;border:none;border-radius:10px;padding:12px;font-size:14px;cursor:pointer}
-  .btn-out{margin-top:12px;background:transparent;border:1px solid #243044;color:#8ea0bc;padding:8px 14px;border-radius:8px;cursor:pointer}
+  body{
+    margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#eef2f9;
+    background:
+      radial-gradient(620px 360px at 50% 20%,rgba(245,197,66,.12),transparent 65%),
+      #06090f;
+  }
+  .card{
+    width:100%;max-width:420px;border-radius:20px;padding:32px 26px;text-align:center;
+    background:linear-gradient(180deg,rgba(20,28,43,.94),rgba(11,16,26,.94));
+    border:1px solid rgba(148,163,184,.22);
+    box-shadow:0 24px 64px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.07);
+  }
+  h1{margin:0 0 8px;font-size:20px;color:#fde68a}
+  p{margin:0 0 20px;font-size:13px;color:#8a9bb5;line-height:1.5}
+  input{width:100%;background:rgba(6,9,15,.78);border:1px solid rgba(148,163,184,.2);color:#eef2f9;padding:12px 14px;border-radius:11px;font-size:14px;margin-bottom:11px;outline:none}
+  input:focus{border-color:#f5c542;box-shadow:0 0 0 3px rgba(245,197,66,.15)}
+  .btn-main{width:100%;background:linear-gradient(90deg,#f5c542,#38bdf8);color:#041016;font-weight:800;border:none;border-radius:11px;padding:13px;font-size:14px;cursor:pointer}
+  .btn-out{margin-top:12px;background:transparent;border:1px solid rgba(148,163,184,.24);color:#8a9bb5;padding:8px 16px;border-radius:9px;cursor:pointer;font-size:13px}
   .err{color:#f87171;font-size:12px;margin-top:10px;min-height:18px}
 </style>
 </head>
