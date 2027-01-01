@@ -2468,9 +2468,11 @@ DASHBOARD_HTML = """<!doctype html>
         <span>📈 Biểu đồ trực tiếp</span>
         <span class="chip blue" id="chartSymChip">EXNESS:XAUUSD</span>
         <span class="chip warn" id="mt5StatusChip">⏳ MT5 chờ kết nối</span>
+        <span class="chip" id="mt5IndChip" style="display:none"></span>
         <span class="sub" id="mt5Quote" style="font-variant-numeric:tabular-nums"></span>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn active" id="indToggleBtn" onclick="toggleInd()" title="Bật/tắt EMA 9/21 Heikin Ashi + mũi tên MUA/BÁN (khớp AUTOBOT_PRIME_AI.mq5)">📊 Chỉ báo: BẬT</button>
         <div class="seg" id="srcBtns">
           <button class="btn active" data-src="mt5" onclick="setSource('mt5')">Exness MT5</button>
           <button class="btn" data-src="tv" onclick="setSource('tv')">TradingView</button>
@@ -2509,10 +2511,13 @@ DASHBOARD_HTML = """<!doctype html>
 let curFilter = 'ALL';
 let curTF = '3';
 let curSource = 'mt5';
+let showInd = true;
 let cachedData = null;
 let lwChart = null;
 let lwCandle = null;
 let lwVol = null;
+let lwEmaF = null;
+let lwEmaS = null;
 let lwLines = [];
 let lwFittedKey = '';
 let mt5Timer = null;
@@ -2521,7 +2526,95 @@ function clearMt5Timer(){
   if(mt5Timer){ clearInterval(mt5Timer); mt5Timer = null; }
 }
 function destroyLW(){
-  if(lwChart){ try{ lwChart.remove(); }catch(e){} lwChart = null; lwCandle = null; lwVol = null; lwLines = []; lwFittedKey = ''; }
+  if(lwChart){ try{ lwChart.remove(); }catch(e){} lwChart = null; lwCandle = null; lwVol = null; lwEmaF = null; lwEmaS = null; lwLines = []; lwFittedKey = ''; }
+}
+function toggleInd(){
+  showInd = !showInd;
+  const b = document.getElementById('indToggleBtn');
+  if(b){ b.classList.toggle('active', showInd); b.textContent = showInd ? '📊 Chỉ báo: BẬT' : '📊 Chỉ báo: TẮT'; }
+  if(curSource === 'mt5'){
+    if(!showInd){
+      if(lwEmaF) lwEmaF.setData([]);
+      if(lwEmaS) lwEmaS.setData([]);
+      if(lwCandle) lwCandle.setMarkers([]);
+      const ic = document.getElementById('mt5IndChip');
+      if(ic) ic.style.display = 'none';
+    } else {
+      pollMt5Candles();
+    }
+  }
+}
+function computeAutobotMT5(bars, vnOffset){
+  // Khớp chính xác AUTOBOT_PRIME_AI.mq5: HA + EMA(9/21) + Breakout(20) + SNIPER DI(12)/ADX(4>=20)
+  const n = bars.length;
+  if(n < 25) return null;
+  const haO = [], haH = [], haL = [], haC = [];
+  for(let i = 0; i < n; i++){
+    const o = bars[i].open, h = bars[i].high, l = bars[i].low, c = bars[i].close;
+    const hc = (o + h + l + c) / 4.0;
+    const ho = i === 0 ? (o + c) / 2.0 : (haO[i-1] + haC[i-1]) / 2.0;
+    haO.push(ho); haC.push(hc);
+    haH.push(Math.max(h, ho, hc));
+    haL.push(Math.min(l, ho, hc));
+  }
+  const calcEmaArr = (arr, len) => {
+    const k = 2.0 / (len + 1.0);
+    const out = [arr[0]];
+    for(let i = 1; i < arr.length; i++) out.push(arr[i] * k + out[i-1] * (1.0 - k));
+    return out;
+  };
+  const emaF = calcEmaArr(haC, 9);
+  const emaS = calcEmaArr(haC, 21);
+  // Wilder RMA DMI(12, 4)
+  const aL = 1.0 / 12.0, aS = 1.0 / 4.0;
+  let rTr = 0, rP = 0, rM = 0, rDx = 0;
+  const pIs = [0], mIs = [0], adxs = [0];
+  for(let i = 1; i < n; i++){
+    const upM = bars[i].high - bars[i-1].high;
+    const dnM = bars[i-1].low - bars[i].low;
+    const pdm = (upM > dnM && upM > 0) ? upM : 0.0;
+    const mdm = (dnM > upM && dnM > 0) ? dnM : 0.0;
+    const tr = Math.max(bars[i].high - bars[i].low, Math.max(Math.abs(bars[i].high - bars[i-1].close), Math.abs(bars[i].low - bars[i-1].close)));
+    if(i === 1){ rTr = tr; rP = pdm; rM = mdm; }
+    else { rTr = aL * tr + (1 - aL) * rTr; rP = aL * pdm + (1 - aL) * rP; rM = aL * mdm + (1 - aL) * rM; }
+    const pI = rTr > 0 ? 100.0 * rP / rTr : 0.0;
+    const mI = rTr > 0 ? 100.0 * rM / rTr : 0.0;
+    const dx = 100.0 * Math.abs(pI - mI) / ((pI + mI === 0) ? 1.0 : (pI + mI));
+    rDx = i === 1 ? dx : aS * dx + (1 - aS) * rDx;
+    pIs.push(pI); mIs.push(mI); adxs.push(rDx);
+  }
+  const sens = 20;
+  const markers = [];
+  let lastSigIdx = -99;
+  for(let i = sens + 2; i < n - 1; i++){
+    let hh = haH[i-1], ll = haL[i-1], hhP = haH[i-2], llP = haL[i-2];
+    for(let k = 1; k <= sens; k++){
+      if(haH[i-k] > hh) hh = haH[i-k];
+      if(haL[i-k] < ll) ll = haL[i-k];
+      if(haH[i-1-k] > hhP) hhP = haH[i-1-k];
+      if(haL[i-1-k] < llP) llP = haL[i-1-k];
+    }
+    const rawBuy = (emaF[i] > emaS[i]) && (haC[i] > hh) && !(haC[i-1] > hhP);
+    const rawSell = (emaF[i] < emaS[i]) && (haC[i] < ll) && !(haC[i-1] < llP);
+    if(i - lastSigIdx < 3) continue;
+    const diBuyOk = (pIs[i] > mIs[i]) && (adxs[i] >= 20.0);
+    const diSellOk = (mIs[i] > pIs[i]) && (adxs[i] >= 20.0);
+    if(rawBuy && diBuyOk){
+      lastSigIdx = i;
+      markers.push({ time: Number(bars[i].time) + vnOffset, position:'belowBar', color:'#22c55e', shape:'arrowUp', text:'MUA' });
+    } else if(rawSell && diSellOk){
+      lastSigIdx = i;
+      markers.push({ time: Number(bars[i].time) + vnOffset, position:'aboveBar', color:'#ef4444', shape:'arrowDown', text:'BÁN' });
+    }
+  }
+  const emaFData = bars.map((b, i) => ({ time: Number(b.time) + vnOffset, value: emaF[i] }));
+  const emaSData = bars.map((b, i) => ({ time: Number(b.time) + vnOffset, value: emaS[i] }));
+  const last = n - 1;
+  return {
+    emaFData, emaSData, markers,
+    trend: emaF[last] > emaS[last] ? 'TĂNG' : 'GIẢM',
+    adx: adxs[last], pI: pIs[last], mI: mIs[last]
+  };
 }
 function updatePriceLines(){
   if(!lwCandle) return;
@@ -2574,6 +2667,14 @@ function ensureLWChart(){
     color:'rgba(56,189,248,0.28)'
   });
   lwChart.priceScale('vol').applyOptions({ scaleMargins:{ top:0.82, bottom:0 } });
+  lwEmaF = lwChart.addLineSeries({
+    color:'#38bdf8', lineWidth:2, title:'EMA9 HA',
+    priceLineVisible:false, lastValueVisible:false
+  });
+  lwEmaS = lwChart.addLineSeries({
+    color:'#f5c542', lineWidth:2, title:'EMA21 HA',
+    priceLineVisible:false, lastValueVisible:false
+  });
   window.addEventListener('resize', ()=>{ if(lwChart && box){ lwChart.applyOptions({ width: box.clientWidth || 800 }); } });
   return true;
 }
@@ -2622,6 +2723,25 @@ async function pollMt5Candles(){
     }));
     lwCandle.setData(cData);
     lwVol.setData(vData);
+    const ic = document.getElementById('mt5IndChip');
+    if(showInd){
+      const ind = computeAutobotMT5(bars, vnOffset);
+      if(ind){
+        lwEmaF.setData(ind.emaFData);
+        lwEmaS.setData(ind.emaSData);
+        lwCandle.setMarkers(ind.markers);
+        if(ic){
+          ic.style.display = 'inline-flex';
+          ic.className = 'chip ' + (ind.trend==='TĂNG' ? 'ok' : 'warn');
+          ic.textContent = `${ind.trend==='TĂNG'?'↗':'↘'} ${ind.trend} · ADX ${ind.adx.toFixed(1)} · +DI ${ind.pI.toFixed(0)} / -DI ${ind.mI.toFixed(0)}`;
+        }
+      }
+    } else {
+      lwEmaF.setData([]);
+      lwEmaS.setData([]);
+      lwCandle.setMarkers([]);
+      if(ic) ic.style.display = 'none';
+    }
     updatePriceLines();
     if(lwFittedKey !== (d.symbol + ':' + curTF)){
       lwChart.timeScale().fitContent();
@@ -2649,6 +2769,8 @@ function mountChart(tf){
   destroyLW();
   if(sc) sc.textContent = 'OANDA:XAUUSD';
   if(chip){ chip.className = 'chip'; chip.textContent = 'TradingView Embed'; }
+  const ic = document.getElementById('mt5IndChip');
+  if(ic) ic.style.display = 'none';
   if(qt) qt.textContent = '';
   if(typeof TradingView === 'undefined') return;
   box.innerHTML = '<div id="tv_chart_inner" style="height:100%;width:100%"></div>';
