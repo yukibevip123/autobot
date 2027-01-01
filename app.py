@@ -2069,6 +2069,125 @@ def api_update_key(payload: UpdateKeyPayload, request: Request):
     return {"ok": True}
 
 
+_MT5_FEED: dict = {
+    "symbol": "XAUUSD",
+    "bid": None,
+    "ask": None,
+    "spread": None,
+    "updated_at": 0.0,
+    "updated_vn": "",
+    "candles": {},
+}
+_MT5_PG_SAVE_TS = 0.0
+_MT5_ALLOWED_TFS = ("2", "3", "5", "6", "15", "60")
+
+
+class MT5CandlesPayload(BaseModel):
+    secret: Optional[str] = None
+    symbol: str = "XAUUSD"
+    bid: Optional[float] = None
+    ask: Optional[float] = None
+    spread: Optional[float] = None
+    candles: dict[str, list[dict]] = Field(default_factory=dict)
+
+
+def _merge_mt5_bars(existing: list[dict], incoming: list[dict], limit: int = 260) -> list[dict]:
+    by_time: dict[int, dict] = {}
+    for b in existing:
+        try:
+            t = int(b["time"])
+            by_time[t] = {
+                "time": t,
+                "open": float(b["open"]),
+                "high": float(b["high"]),
+                "low": float(b["low"]),
+                "close": float(b["close"]),
+                "volume": float(b.get("volume", 0) or 0),
+            }
+        except Exception:
+            continue
+    for b in incoming:
+        try:
+            t = int(b["time"])
+            by_time[t] = {
+                "time": t,
+                "open": round(float(b["open"]), 3),
+                "high": round(float(b["high"]), 3),
+                "low": round(float(b["low"]), 3),
+                "close": round(float(b["close"]), 3),
+                "volume": float(b.get("volume", 0) or 0),
+            }
+        except Exception:
+            continue
+    ordered = [by_time[k] for k in sorted(by_time.keys())]
+    return ordered[-limit:]
+
+
+@app.post("/api/mt5/candles")
+def api_push_mt5_candles(payload: MT5CandlesPayload):
+    global _MT5_PG_SAVE_TS
+    _check_secret(payload.secret)
+    now_ts = time.time()
+    now_vn = datetime.now(VN_TZ)
+    _MT5_FEED["symbol"] = (payload.symbol or "XAUUSD").strip()
+    if payload.bid is not None:
+        _MT5_FEED["bid"] = round(float(payload.bid), 3)
+    if payload.ask is not None:
+        _MT5_FEED["ask"] = round(float(payload.ask), 3)
+    if payload.spread is not None:
+        _MT5_FEED["spread"] = round(float(payload.spread), 2)
+    _MT5_FEED["updated_at"] = now_ts
+    _MT5_FEED["updated_vn"] = now_vn.strftime("%H:%M:%S")
+    updated_tfs = []
+    for tf, bars in (payload.candles or {}).items():
+        tf_k = str(tf).strip()
+        if tf_k not in _MT5_ALLOWED_TFS or not isinstance(bars, list):
+            continue
+        cur = _MT5_FEED["candles"].get(tf_k, [])
+        _MT5_FEED["candles"][tf_k] = _merge_mt5_bars(cur, bars, limit=260)
+        updated_tfs.append(tf_k)
+    # Lưu snapshot vào Postgres định kỳ mỗi 30s (nếu đã gắn DATABASE_URL)
+    if DATABASE_URL and (now_ts - _MT5_PG_SAVE_TS >= 30.0) and _init_pg():
+        _MT5_PG_SAVE_TS = now_ts
+        try:
+            _kv_save("mt5_feed", _MT5_FEED, DATA_DIR / "mt5_feed.json")
+        except Exception:
+            pass
+    return {"ok": True, "updated_tfs": updated_tfs, "updated_vn": _MT5_FEED["updated_vn"]}
+
+
+@app.get("/api/mt5/candles")
+def api_get_mt5_candles(request: Request, tf: str = "3"):
+    ok_sess, _, _, _ = _get_session(request)
+    if not ok_sess:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    tf_k = str(tf).strip()
+    if tf_k not in _MT5_ALLOWED_TFS:
+        tf_k = "3"
+    # Nạp snapshot từ Postgres 1 lần sau restart nếu RAM trống
+    if not _MT5_FEED["candles"] and DATABASE_URL and _init_pg():
+        try:
+            snap = _kv_load("mt5_feed", DATA_DIR / "mt5_feed.json")
+            if isinstance(snap, dict) and snap.get("candles"):
+                _MT5_FEED.update(snap)
+        except Exception:
+            pass
+    age = round(time.time() - float(_MT5_FEED.get("updated_at") or 0.0), 1) if _MT5_FEED.get("updated_at") else None
+    bars = _MT5_FEED["candles"].get(tf_k, [])
+    return {
+        "ok": True,
+        "symbol": _MT5_FEED.get("symbol", "XAUUSD"),
+        "tf": tf_k,
+        "bid": _MT5_FEED.get("bid"),
+        "ask": _MT5_FEED.get("ask"),
+        "spread": _MT5_FEED.get("spread"),
+        "updated_vn": _MT5_FEED.get("updated_vn", ""),
+        "age_sec": age,
+        "live": bool(age is not None and age <= 15.0),
+        "candles": bars,
+    }
+
+
 @app.get("/api/signals")
 def api_signals(request: Request):
     ok_sess, is_admin, _, exp_iso = _get_session(request)
@@ -2345,11 +2464,17 @@ DASHBOARD_HTML = """<!doctype html>
 
   <div class="panel" style="padding:12px">
     <div class="sig-top" style="margin-bottom:10px">
-      <div style="font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:8px">
+      <div style="font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span>📈 Biểu đồ trực tiếp</span>
-        <span class="chip blue">OANDA:XAUUSD</span>
+        <span class="chip blue" id="chartSymChip">EXNESS:XAUUSD</span>
+        <span class="chip warn" id="mt5StatusChip">⏳ MT5 chờ kết nối</span>
+        <span class="sub" id="mt5Quote" style="font-variant-numeric:tabular-nums"></span>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <div class="seg" id="srcBtns">
+          <button class="btn active" data-src="mt5" onclick="setSource('mt5')">Exness MT5</button>
+          <button class="btn" data-src="tv" onclick="setSource('tv')">TradingView</button>
+        </div>
         <div class="seg" id="tfBtns">
           <button class="btn" data-tf="2" onclick="setTF('2')">M2</button>
           <button class="btn active" data-tf="3" onclick="setTF('3')">M3</button>
@@ -2361,7 +2486,7 @@ DASHBOARD_HTML = """<!doctype html>
         <a class="btn btn-key" href="https://vn.tradingview.com/chart/SaMrtXwh/" target="_blank" rel="noopener" style="text-decoration:none">Mở TradingView ↗</a>
       </div>
     </div>
-    <div id="tv_chart_wrap" style="height:450px;width:100%;border-radius:11px;overflow:hidden;border:1px solid var(--line-hi)"></div>
+    <div id="tv_chart_wrap" style="position:relative;height:460px;width:100%;border-radius:11px;overflow:hidden;border:1px solid var(--line-hi);background:#070b12"></div>
     <div id="activePlan" style="margin-top:11px"></div>
   </div>
 
@@ -2378,15 +2503,154 @@ DASHBOARD_HTML = """<!doctype html>
   <div id="list"></div>
 </div>
 
+<script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 <script src="https://s3.tradingview.com/tv.js"></script>
 <script>
 let curFilter = 'ALL';
 let curTF = '3';
+let curSource = 'mt5';
 let cachedData = null;
+let lwChart = null;
+let lwCandle = null;
+let lwVol = null;
+let lwLines = [];
+let lwFittedKey = '';
+let mt5Timer = null;
 
-function mountChart(tf){
+function clearMt5Timer(){
+  if(mt5Timer){ clearInterval(mt5Timer); mt5Timer = null; }
+}
+function destroyLW(){
+  if(lwChart){ try{ lwChart.remove(); }catch(e){} lwChart = null; lwCandle = null; lwVol = null; lwLines = []; lwFittedKey = ''; }
+}
+function updatePriceLines(){
+  if(!lwCandle) return;
+  for(const ln of lwLines){ try{ lwCandle.removePriceLine(ln); }catch(e){} }
+  lwLines = [];
+  const latest = (cachedData && cachedData.signals && cachedData.signals.length) ? cachedData.signals[0] : null;
+  if(!latest || latest.entry == null) return;
+  const defs = [
+    {price: latest.tp3, color:'#22c55e', title:'TP3', style:2},
+    {price: latest.tp2, color:'#f59e0b', title:'TP2', style:2},
+    {price: latest.tp1, color:'#38bdf8', title:'TP1', style:2},
+    {price: latest.entry, color:'#fde68a', title:'ENTRY', style:0},
+    {price: latest.sl, color:'#ef4444', title:'SL', style:2},
+  ];
+  for(const d of defs){
+    if(d.price == null) continue;
+    lwLines.push(lwCandle.createPriceLine({
+      price: Number(d.price),
+      color: d.color,
+      lineWidth: d.title==='ENTRY' ? 2 : 1,
+      lineStyle: d.style,
+      axisLabelVisible: true,
+      title: d.title
+    }));
+  }
+}
+function ensureLWChart(){
   const box = document.getElementById('tv_chart_wrap');
-  if(!box || typeof TradingView === 'undefined') return;
+  if(!box || typeof LightweightCharts === 'undefined') return false;
+  if(lwChart) return true;
+  box.innerHTML = '<div id="mt5_empty" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;z-index:5;pointer-events:none;color:#8a9bb5;font-size:13px;text-align:center;padding:20px"></div>';
+  lwChart = LightweightCharts.createChart(box, {
+    width: box.clientWidth || 800,
+    height: box.clientHeight || 460,
+    layout: { background:{ color:'#070b12' }, textColor:'#94a3b8' },
+    grid: { vertLines:{ color:'rgba(148,163,184,0.08)' }, horzLines:{ color:'rgba(148,163,184,0.08)' } },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    rightPriceScale: { borderColor:'rgba(148,163,184,0.18)', scaleMargins:{ top:0.08, bottom:0.22 } },
+    timeScale: { borderColor:'rgba(148,163,184,0.18)', timeVisible:true, secondsVisible:false },
+    localization: { priceFormatter: p => Number(p).toFixed(2) }
+  });
+  lwCandle = lwChart.addCandlestickSeries({
+    upColor:'#22c55e', downColor:'#ef4444',
+    borderUpColor:'#22c55e', borderDownColor:'#ef4444',
+    wickUpColor:'#22c55e', wickDownColor:'#ef4444'
+  });
+  lwVol = lwChart.addHistogramSeries({
+    priceFormat:{ type:'volume' },
+    priceScaleId:'vol',
+    color:'rgba(56,189,248,0.28)'
+  });
+  lwChart.priceScale('vol').applyOptions({ scaleMargins:{ top:0.82, bottom:0 } });
+  window.addEventListener('resize', ()=>{ if(lwChart && box){ lwChart.applyOptions({ width: box.clientWidth || 800 }); } });
+  return true;
+}
+async function pollMt5Candles(){
+  if(curSource !== 'mt5') return;
+  try{
+    const r = await fetch('/api/mt5/candles?tf=' + encodeURIComponent(curTF));
+    if(r.status === 401) return;
+    const d = await r.json();
+    const chip = document.getElementById('mt5StatusChip');
+    const qt = document.getElementById('mt5Quote');
+    const sc = document.getElementById('chartSymChip');
+    const emptyEl = document.getElementById('mt5_empty');
+    if(sc) sc.textContent = 'EXNESS:' + (d.symbol || 'XAUUSD');
+    if(chip){
+      if(d.live){
+        chip.className = 'chip ok';
+        chip.textContent = '● MT5 LIVE · ' + d.updated_vn;
+      } else if(d.updated_vn){
+        chip.className = 'chip warn';
+        chip.textContent = '○ MT5 Offline · ' + d.updated_vn;
+      } else {
+        chip.className = 'chip warn';
+        chip.textContent = '⏳ MT5 chờ kết nối';
+      }
+    }
+    if(qt){
+      qt.textContent = (d.bid!=null && d.ask!=null) ? (`Bid ${Number(d.bid).toFixed(2)} · Ask ${Number(d.ask).toFixed(2)}` + (d.spread!=null ? ` · Sp ${d.spread}` : '')) : '';
+    }
+    if(!ensureLWChart()) return;
+    const bars = Array.isArray(d.candles) ? d.candles : [];
+    if(!bars.length){
+      if(emptyEl){
+        emptyEl.style.display = 'flex';
+        emptyEl.innerHTML = '<div style="font-size:28px">📡</div><b style="color:#eef2f9">Chưa nhận được nến Exness MT5 (M' + esc(curTF) + ')</b><span>Hãy mở Exness MT5 trên Windows và chạy <code>start_mt5_feed.bat</code> — hoặc bấm nút <b>TradingView</b> ở góc phải để xem tạm.</span>';
+      }
+      return;
+    }
+    if(emptyEl) emptyEl.style.display = 'none';
+    const vnOffset = 7 * 3600;
+    const cData = bars.map(b => ({ time: Number(b.time) + vnOffset, open: b.open, high: b.high, low: b.low, close: b.close }));
+    const vData = bars.map(b => ({
+      time: Number(b.time) + vnOffset,
+      value: b.volume || 0,
+      color: b.close >= b.open ? 'rgba(34,197,94,0.30)' : 'rgba(239,68,68,0.30)'
+    }));
+    lwCandle.setData(cData);
+    lwVol.setData(vData);
+    updatePriceLines();
+    if(lwFittedKey !== (d.symbol + ':' + curTF)){
+      lwChart.timeScale().fitContent();
+      lwFittedKey = d.symbol + ':' + curTF;
+    }
+  }catch(e){}
+}
+function mountChart(tf){
+  clearMt5Timer();
+  const box = document.getElementById('tv_chart_wrap');
+  if(!box) return;
+  const chip = document.getElementById('mt5StatusChip');
+  const qt = document.getElementById('mt5Quote');
+  const sc = document.getElementById('chartSymChip');
+  if(curSource === 'mt5'){
+    if(typeof LightweightCharts === 'undefined'){
+      box.innerHTML = '<div style="display:grid;place-items:center;height:100%;color:#f87171;font-size:13px">Không tải được thư viện Lightweight Charts — bấm TradingView để xem tạm.</div>';
+      return;
+    }
+    ensureLWChart();
+    pollMt5Candles();
+    mt5Timer = setInterval(pollMt5Candles, 2000);
+    return;
+  }
+  destroyLW();
+  if(sc) sc.textContent = 'OANDA:XAUUSD';
+  if(chip){ chip.className = 'chip'; chip.textContent = 'TradingView Embed'; }
+  if(qt) qt.textContent = '';
+  if(typeof TradingView === 'undefined') return;
   box.innerHTML = '<div id="tv_chart_inner" style="height:100%;width:100%"></div>';
   new TradingView.widget({
     autosize: true,
@@ -2402,10 +2666,20 @@ function mountChart(tf){
     container_id: 'tv_chart_inner'
   });
 }
+function setSource(src){
+  curSource = src;
+  document.querySelectorAll('#srcBtns .btn').forEach(b=>b.classList.toggle('active', b.dataset.src===src));
+  mountChart(curTF);
+}
 function setTF(tf){
   curTF = tf;
   document.querySelectorAll('#tfBtns .btn').forEach(b=>b.classList.toggle('active', b.dataset.tf===tf));
-  mountChart(tf);
+  if(curSource === 'mt5'){
+    lwFittedKey = '';
+    pollMt5Candles();
+  } else {
+    mountChart(tf);
+  }
 }
 
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -2526,6 +2800,7 @@ function render(){
     <div class="kpi" style="--accent:var(--gold)"><div class="lbl">Winrate TP1</div><div class="val" style="color:#fde68a">${st.winrate===null?'—':st.winrate+'%'}</div><div class="hint">${st.wins} TP1 / ${st.losses} SL</div></div>
     <div class="kpi" style="--accent:var(--violet)"><div class="lbl">Tiến độ ML</div><div class="val">${st.outcomes}<span style="font-size:15px;color:var(--muted)">/40</span></div><div class="bar"><div style="width:${pctML}%"></div></div></div>
   `;
+  if(curSource === 'mt5') updatePriceLines();
   const items = cachedData.signals.filter(s => curFilter==='ALL' || s.decision===curFilter);
   const el = document.getElementById('list');
   const ap = document.getElementById('activePlan');
