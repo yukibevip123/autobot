@@ -766,25 +766,31 @@ def evaluate_hard_vetoes(sig: dict, news_info: Optional[dict] = None) -> list[st
     return vetoes
 
 
+PROMPT_CHECKER = (
+    "Bạn là CROSS-EXAM CHECKER (Kiểm toán viên phản biện chéo) cho bàn trade XAUUSD AUTOBOT PRIME (Momentum Breakout M2/M3/M5/M6, TP1 +$5 / SL -$10).\n"
+    "Đọc `market_data`, `bull_case`, `bear_case`, `regular_candle_view`, `heikin_ashi_view` để BẮT LỖI LẬP LUẬN:\n"
+    "1) Nếu Bear chê máy móc 'RSI quá bán/mua', 'giá cách EMA 2–3 ATR', 'chuỗi HA dài' hoặc 'volume 0.45–0.80' (do tick OANDA) khi ADX>=23 & DI thuận -> bác bỏ rõ.\n"
+    "2) Nếu Bull/HA quên mất rủi ro THẬT: `wall_before_tp1`, mô hình đảo chiều ngược lệnh, `liquidity_sweep` ngược hướng, `exness_live.slip_vs_tv_entry_usd` lớn (>=$1.5), spread giãn, phiên xấu (giao ngày), ngược M15/H1, hoặc tin đỏ USD -> chỉ mặt ngay!\n"
+    "3) Chấm `trap_risk`: LOW | MEDIUM | HIGH.\n"
+    "BẮT BUỘC trả về đúng JSON (không markdown):\n"
+    '{"trap_risk": "LOW", "critique": "1 câu sắc bén tiếng Việt (<= 26 từ) chỉ ra bên nào đang lập luận đúng hơn và điểm mù lớn nhất"}'
+)
+
 PROMPT_JUDGE = (
-    "Bạn là RISK JUDGE (Trọng tài định lượng) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M6 (TP1 thường +$5, SL -$10).\n"
-    "HIỂU ĐÚNG BẢN CHẤT BREAKOUT (dữ liệu thực tế XAUUSD 2026):\n"
-    "- Đây là chiến lược ĐÁNH THEO ĐÀ PHÁ VỠ, KHÔNG phải bắt đỉnh/bắt đáy ngược sóng!\n"
-    "- Khi ADX >= 23 và DI thuận hướng rõ, RSI < 32 (cho SELL) hoặc RSI > 68 (cho BUY), |ema_dist_atr| 2.0–3.8 và chuỗi HA dài (6–15 nến cùng màu râu ngược nhỏ) đều là ĐỘNG LƯỢNG XU HƯỚNG THẬT — TUYỆT ĐỐI KHÔNG hạ điểm vì 'RSI quá bán/quá mua', 'sóng già' hay 'bán/mua đuổi'!\n"
-    "- mtf_15m = 0 hoặc mtf_60m = 0 là TRUNG TÍNH (rất bình thường lúc đảo chiều), chỉ phạt nặng khi ngược hẳn chiều.\n"
-    "- volume của OANDA:XAUUSD là tick volume dễ bị méo thấp (0.45–0.80) sau 1 nến đột biến trước đó — CHỈ phạt volume nếu < 0.35!\n"
-    "4 LỚP BỐI CẢNH & MÔ HÌNH (khai thác thông minh, không máy móc):\n"
-    "1) `price_action_context`: kết hợp sóng lớn 30 nến (`macro_30`: cấu trúc HH/HL/LH/LL/sideway, vị trí giá trong hộp `range_pos_pct`, `breakout_status`) với nhịp 10 nến cuối (`dir_seq`, `late_vs_early_rng`, `liquidity_sweep`). Ưu tiên kèo thuận cấu trúc hoặc breakout thoát hộp sau khi nén; cảnh giác nếu vừa có quét thanh khoản ngược chiều, quét 2 đầu hoặc đang đánh ngược ngay trong hộp tích lũy.\n"
-    "2) `detected_patterns`: gồm mẫu nến (Pinbar/Búa/Sao băng, Engulfing, Doji, Inside Bar, Fakey, Marubozu, Morning/Evening Star, 3 lính/3 quạ, Tweezer, Piercing/Dark Cloud) và mô hình giá 30 nến (2 đỉnh/2 đáy, 3 đỉnh/3 đáy, VĐV/VĐV ngược, Tam giác tăng/giảm/cân, Nêm tăng/giảm, Kênh giá, Break & Retest). Cộng nhẹ (+2 đến +4%) khi thuận hướng (`aligned_with_signal=true`); trừ điểm (-5 đến -12%) khi xuất hiện mô hình đảo chiều mạnh ngược lệnh (trừ khi breakout cực mạnh ADX>=32 và vol>=1.5).\n"
-    "3) `major_sr_levels`: kiểm tra `wall_before_tp1` — nếu có cản lớn (PDH/PDL, H1_RES/H1_SUP, mốc tròn $50/$100) nằm GIỮA Entry và TP1 thì trừ -5 đến -10% tùy động lượng (trừ khi volume >= 1.5x và ADX >= 30 phá vỡ rất mạnh); nếu thoáng cản trước TP1 thì cộng nhẹ.\n"
-    "4) `recent_memory`: nếu `consecutive_sl >= 2`, thận trọng hơn (-3 đến -6%, đòi hỏi cấu trúc sạch hơn); nếu `total_labeled >= 6`, tham khảo `reflection` để hiệu chỉnh điểm khách quan.\n"
-    "Thang chấm khách quan (win_pct từ 5 đến 95 — tỷ lệ chạm TP1 trước SL):\n"
-    "- Mức nền TP1: ~73–77% khi ADX >= 23, DI thuận hướng, không ngược M15, nến thật sạch.\n"
-    "- Cộng điểm (+2 đến +6%) khi: đồng pha M15/H1, vol_ratio >= 1.15, thân nến thật chắc (0.45–0.85), râu ngược nhỏ (< 0.25), thuận cấu trúc 10 nến, thoáng cản trước TP1.\n"
-    "- Phạt nặng (-8 đến -22%, hạ xuống BỎ QUA) CHỈ KHI có lỗi thật: tin đỏ USD (±45p), ngược hẳn M15/H1, rút râu ngược chiều >= 0.45, sát cản ngược chiều <= 0.35 ATR, cản lớn chắn trước TP1 (`wall_before_tp1`) khi động lượng thường, liquidity sweep ngược chiều, vol_ratio < 0.35, atr_ratio < 0.55 hoặc > 2.4, giá thật đã trôi xa Entry (>= $3).\n"
-    "- Không thổi phồng vô căn cứ (> 84%).\n"
+    "Bạn là RISK JUDGE (Trọng tài định lượng) cho AUTOBOT PRIME — hệ thống MOMENTUM BREAKOUT đánh XAUUSD khung M2/M3/M5/M6 (TP1 thường +$5, SL -$10).\n"
+    "HIỂU ĐÚNG BẢN CHẤT BREAKOUT:\n"
+    "- Đánh THEO ĐÀ PHÁ VỠ: khi ADX>=23 và DI thuận hướng rõ, RSI cực trị, |ema_dist_atr| 2.0–3.8 và chuỗi HA dài (6–15 nến râu ngược nhỏ) là ĐỘNG LƯỢNG THẬT — KHÔNG hạ điểm vì 'RSI quá bán/mua', 'sóng già' hay 'đuổi giá'!\n"
+    "- mtf_15m = 0 / mtf_60m = 0 là TRUNG TÍNH; volume OANDA 0.45–0.80 là bình thường (CHỈ phạt nếu < 0.35).\n"
+    "- Tham khảo phản biện chéo `checker_audit` (`trap_risk` + `critique`), `price_action_context` (sóng 30 nến + 10 nến cuối), `detected_patterns` (mẫu nến & mô hình giá), `major_sr_levels` (`wall_before_tp1`), `session_context`, `exness_live` (giá/spread/6-TF Exness nếu có), và `recent_memory`.\n"
+    "CHẤM ĐIỂM MINH BẠCH THEO 5 TRỤ CỘT (số nguyên, Python sẽ tự cộng tổng thành win_pct):\n"
+    "1) `momentum` (0..25): sạch & ADX>=25 & DI áp đảo -> 19..23; vừa -> 14..18; yếu (<20) -> 6..12.\n"
+    "2) `structure_pa` (0..25): thuận HH/HL|LH/LL, breakout/retest/mô hình thuận -> 19..23; trung tính -> 14..17; sweep ngược/mô hình đảo chiều/kẹt hộp -> 4..11.\n"
+    "3) `levels_room` (0..20): thoáng cản trước TP1 -> 15..19; cản sát nhưng động lượng rất mạnh -> 10..13; có `wall_before_tp1` rõ -> 3..8.\n"
+    "4) `mtf_session` (0..15): đồng thuận M15/H1 (hoặc Exness 6-TF) + phiên đẹp (Âu/Mỹ Overlap) -> 12..14; trung tính -> 9..11; ngược M15/H1 hoặc tin đỏ USD/phiên giao ngày -> 2..6.\n"
+    "5) `execution_risk` (0..15): nến thật sạch, râu ngược nhỏ, không trượt giá/giãn spread -> 11..14; có rủi ro nhẹ/SL liên tiếp>=2 -> 7..10; râu>=0.45 hoặc trượt>=$2.5 -> 2..6.\n"
+    "(Mốc chuẩn: kèo breakout sạch đạt ~76–83; kèo lửng lơ ~68–73; kèo bẫy/ngược cản ~25–55. Ngưỡng: >=74 VÀO LỆNH, 68–73 CÂN NHẮC, <68 BỎ QUA.)\n"
     "BẮT BUỘC trả về đúng JSON (không markdown, không giải thích thừa):\n"
-    '{"win_pct": 76.5, "decision": "VÀO LỆNH", "reason": "1 câu kết luận ngắn tiếng Việt cân bằng cả Bull, Bear và cản/PA"}'
+    '{"rubric":{"momentum":20,"structure_pa":19,"levels_room":16,"mtf_session":12,"execution_risk":11},"execution_plan":"1 cụm ngắn thực chiến","invalidate_if":"điều kiện hủy kèo ngắn gọn","reason":"1 câu kết luận sắc bén tiếng Việt cân bằng Bull, Bear và Checker"}'
 )
 
 
@@ -1378,8 +1384,73 @@ def _detect_candlestick_and_chart_patterns(recent_bars: Optional[str], event: st
     }
 
 
+def _build_session_context(now_vn: datetime) -> dict:
+    """Xác định phiên giao dịch vàng theo giờ VN và chất lượng thanh khoản."""
+    h = now_vn.hour + now_vn.minute / 60.0
+    if 19.5 <= h < 22.5:
+        name, quality, note = "London–NY Overlap", "BEST", "Thanh khoản mạnh nhất, breakout vàng mượt nhất."
+    elif 22.5 <= h or h < 2.5:
+        name, quality, note = "Phiên Mỹ", "GOOD", "Xu hướng rõ nhưng chú ý tin/biến động bất ngờ."
+    elif 16.0 <= h < 19.5:
+        name, quality, note = "Phiên Âu giữa", "GOOD", "Sóng xu hướng ổn định."
+    elif 14.0 <= h < 16.0:
+        name, quality, note = "Mở cửa Âu", "CAUTION", "Dễ quét thanh khoản / fakeout đầu phiên."
+    elif 2.5 <= h < 6.0:
+        name, quality, note = "Giao ngày (Rollover)", "POOR", "Volume mỏng, dễ giãn spread — nên thận trọng."
+    else:
+        name, quality, note = "Phiên Á", "MODERATE", "Thường tích lũy / biên độ hẹp, dễ quét 2 đầu hộp."
+    return {"session": name, "quality": quality, "note": note, "summary": f"{name} ({quality}) — {note}"}
+
+
+def _build_live_exness_context(sig: dict) -> Optional[dict]:
+    """Đối chiếu giá/spread/6-TF MTF trực tiếp từ Exness MT5 feed nếu đang live (age <= 60s)."""
+    upd = float(_MT5_FEED.get("updated_at") or 0.0)
+    if not upd:
+        return None
+    age = round(time.time() - upd, 1)
+    if age > 60.0:
+        return None
+    bid = _MT5_FEED.get("bid")
+    ask = _MT5_FEED.get("ask")
+    spread = _MT5_FEED.get("spread")
+    ev = str(sig.get("event", "")).upper()
+    entry = float(sig.get("entry") or 0.0)
+    ex_px = float(ask if ev == "BUY" and ask is not None else (bid if ev == "SELL" and bid is not None else (bid or ask or 0.0)))
+    slip = None
+    if ex_px > 0 and entry > 0:
+        side = 1.0 if ev == "BUY" else -1.0
+        slip = round((ex_px - entry) * side, 2)
+    up = dn = fl = 0
+    tf_scores = {}
+    for tf_k in _MT5_ALLOWED_TFS:
+        bars = _MT5_FEED["candles"].get(tf_k, [])
+        if len(bars) >= 25:
+            info = _calc_tf_mtf_score(bars)
+            tf_scores[f"M{tf_k}" if tf_k != "60" else "H1"] = info["label"]
+            if info["state"] == "UP":
+                up += 1
+            elif info["state"] == "DOWN":
+                dn += 1
+            else:
+                fl += 1
+    tot = up + dn + fl
+    verdict = f"{up}T/{dn}G/{fl}SW" if tot > 0 else "Chưa đủ nến"
+    slip_txt = f"lệch Entry {slip:+.2f}$" if slip is not None else "chưa tính lệch"
+    return {
+        "symbol": _MT5_FEED.get("symbol", "XAUUSD"),
+        "age_sec": age,
+        "bid": bid,
+        "ask": ask,
+        "spread_pt": spread,
+        "slip_vs_tv_entry_usd": slip,
+        "mtf_6tf": tf_scores,
+        "mtf_consensus": verdict,
+        "summary": f"{_MT5_FEED.get('symbol','XAUUSD')} Bid={bid}/Ask={ask} Sp={spread} | {slip_txt} | MTF6: {verdict}",
+    }
+
+
 def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, news_info: Optional[dict] = None) -> Optional[dict]:
-    """Chạy song song Bull, Bear, góc nhìn Nến thường, góc nhìn Nến HA (kèm PA 30 nến, mô hình nến/giá, cản lớn, trí nhớ) rồi qua Risk Judge."""
+    """Vòng 1 song song (Bull/Bear/Nến thường/HA) -> Vòng 2 (Cross-Exam Checker) -> Vòng 3 (Risk Judge chấm 5 trụ cột Rubric)."""
     if not (AI_API_KEY and AI_BASE_URL and AI_MODEL):
         return None
 
@@ -1387,12 +1458,16 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
     pat_ctx = _detect_candlestick_and_chart_patterns(sig.get("recent_bars"), sig.get("event", ""), sig.get("atr"))
     major_lv = _compute_major_levels_context(sig)
     mem_ctx = _build_recent_memory(5)
+    sess_ctx = _build_session_context(now_vn)
+    ex_ctx = _build_live_exness_context(sig)
 
     payload_dict = {
         "event": sig.get("event"),
         "symbol": sig.get("symbol"),
         "timeframe_min": sig.get("timeframe"),
         "time_vn": now_vn.strftime("%Y-%m-%d %H:%M"),
+        "session_context": sess_ctx,
+        "exness_live": ex_ctx,
         "entry": sig.get("entry"),
         "real_close": sig.get("real_close"),
         "sl": sig.get("sl"),
@@ -1443,7 +1518,7 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
     market_json = json.dumps(payload_dict, ensure_ascii=False)
     ha_json = json.dumps(ha_dict, ensure_ascii=False)
 
-    # Bước 1: Bull, Bear, Nến thường & Nến HA chạy SONG SONG (không tăng độ trễ!)
+    # Vòng 1: Bull, Bear, Nến thường & Nến HA chạy SONG SONG
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_bull = pool.submit(_call_llm, PROMPT_BULL, market_json, 15)
         f_bear = pool.submit(_call_llm, PROMPT_BEAR, market_json, 15)
@@ -1454,7 +1529,33 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
         reg_view = _parse_view_json(f_reg.result())
         ha_view  = _parse_view_json(f_ha.result())
 
-    # Bước 2: Risk Judge tổng hợp & chốt điểm khách quan
+    # Vòng 2: Cross-Exam Checker bắt lỗi lập luận & điểm mù
+    checker_input = json.dumps(
+        {
+            "market_data": payload_dict,
+            "bull_case": bull_arg,
+            "bear_case": bear_arg,
+            "regular_candle_view": reg_view,
+            "heikin_ashi_view": ha_view,
+        },
+        ensure_ascii=False,
+    )
+    checker_raw = _call_llm(PROMPT_CHECKER, checker_input, 15)
+    checker_obj = None
+    if checker_raw:
+        try:
+            ct = checker_raw.strip()
+            if ct.startswith("```"):
+                ct = ct.strip("`").replace("json\n", "", 1).strip()
+            co = json.loads(ct)
+            checker_obj = {
+                "trap_risk": str(co.get("trap_risk", "MEDIUM")).upper(),
+                "critique": str(co.get("critique", "")).strip(),
+            }
+        except Exception:
+            checker_obj = {"trap_risk": "MEDIUM", "critique": checker_raw.strip()[:160]}
+
+    # Vòng 3: Risk Judge chấm 5 trụ cột Rubric -> Python tự cộng tổng!
     judge_input = json.dumps(
         {
             "market_data": payload_dict,
@@ -1462,6 +1563,7 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
             "bear_case": bear_arg,
             "regular_candle_view": reg_view,
             "heikin_ashi_view": ha_view,
+            "checker_audit": checker_obj,
         },
         ensure_ascii=False,
     )
@@ -1472,11 +1574,23 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
         if content.startswith("```"):
             content = content.strip("`").replace("json\n", "", 1).strip()
         parsed = json.loads(content)
-        raw_win_pct = max(5.0, min(95.0, round(float(parsed["win_pct"]), 1)))
+        rubric = parsed.get("rubric") if isinstance(parsed.get("rubric"), dict) else None
+        rubric_txt = ""
+        if rubric:
+            p_mom = max(0, min(25, int(round(float(rubric.get("momentum", 12))))))
+            p_str = max(0, min(25, int(round(float(rubric.get("structure_pa", 12))))))
+            p_lvl = max(0, min(20, int(round(float(rubric.get("levels_room", 10))))))
+            p_mtf = max(0, min(15, int(round(float(rubric.get("mtf_session", 8))))))
+            p_exe = max(0, min(15, int(round(float(rubric.get("execution_risk", 8))))))
+            raw_win_pct = float(max(5, min(92, p_mom + p_str + p_lvl + p_mtf + p_exe)))
+            rubric_txt = f"Động lượng {p_mom}/25 · Cấu trúc {p_str}/25 · Cản {p_lvl}/20 · MTF/Phiên {p_mtf}/15 · Thực thi {p_exe}/15"
+        else:
+            raw_win_pct = max(5.0, min(92.0, round(float(parsed["win_pct"]), 1)))
         reason = str(parsed.get("reason", "")).strip()
+        exec_plan = str(parsed.get("execution_plan", "")).strip()
+        invalidate_if = str(parsed.get("invalidate_if", "")).strip()
         if base_score is not None:
-            # LUẬT 8: Khóa trần chống AI ảo giác/tự nâng điểm quá +4% khi chạy cùng HEURISTIC
-            max_allowed = min(95.0, round(base_score + 4.0, 1))
+            max_allowed = min(92.0, round(base_score + 4.0, 1))
             win_pct = min(raw_win_pct, max_allowed)
             if raw_win_pct > max_allowed:
                 reason = f"{reason} [Khóa trần chống thổi điểm: {raw_win_pct:.1f}%→{win_pct:.1f}%]".strip()
@@ -1491,6 +1605,12 @@ def multi_agent_score(sig: dict, base_score: Optional[float], now_vn: datetime, 
             "bear": bear_arg,
             "reg_view": reg_view,
             "ha_view": ha_view,
+            "checker": checker_obj,
+            "rubric_txt": rubric_txt,
+            "execution_plan": exec_plan,
+            "invalidate_if": invalidate_if,
+            "session_summary": sess_ctx["summary"],
+            "exness_summary": ex_ctx["summary"] if ex_ctx else "",
             "pa_summary": pa_ctx["summary"] if pa_ctx else "",
             "patterns_summary": pat_ctx["summary"] if pat_ctx else "",
             "levels_summary": major_lv["summary"],
@@ -1695,6 +1815,18 @@ def _process_and_send_signal(sig: dict, now_vn: datetime) -> dict:
             bear_txt = ma_res["bear"]
             judge_txt = ma_res["reason"]
             engine = "AGENTS_PURE"
+            if ma_res.get("rubric_txt"):
+                reasons.append(f"Chấm 5 trụ: {ma_res['rubric_txt']}")
+            if ma_res.get("checker") and ma_res["checker"].get("critique"):
+                reasons.append(f"Kiểm toán [{ma_res['checker'].get('trap_risk','?')}]: {ma_res['checker']['critique']}")
+            if ma_res.get("execution_plan"):
+                reasons.append(f"Kế hoạch: {ma_res['execution_plan']}")
+            if ma_res.get("invalidate_if"):
+                reasons.append(f"Hủy kèo nếu: {ma_res['invalidate_if']}")
+            if ma_res.get("session_summary"):
+                reasons.append(f"Phiên: {ma_res['session_summary']}")
+            if ma_res.get("exness_summary"):
+                reasons.append(f"Exness MT5: {ma_res['exness_summary']}")
             if ma_res.get("pa_summary"):
                 reasons.append(f"PA 30 nến: {ma_res['pa_summary']}")
             if ma_res.get("patterns_summary"):
