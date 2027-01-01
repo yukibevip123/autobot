@@ -2621,6 +2621,7 @@ DASHBOARD_HTML = """<!doctype html>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           <button class="chk-btn on" id="indToggleBtn" onclick="toggleInd()">✓ PRIME EMA/DI</button>
+          <button class="chk-btn on" id="srToggleBtn" onclick="toggleSR()">✓ S/R Pivot</button>
           <div class="seg" id="srcBtns">
             <button class="btn active" data-src="mt5" onclick="setSource('mt5')">MT5</button>
             <button class="btn" data-src="tv" onclick="setSource('tv')">TV</button>
@@ -2631,6 +2632,7 @@ DASHBOARD_HTML = """<!doctype html>
 
       <div style="position:relative;background:#050608">
         <div class="chart-ohlc" id="chartOhlc">Di chuột lên nến để xem OHLC</div>
+        <div id="srLabelsLayer" style="position:absolute;left:0;top:0;bottom:26px;width:130px;pointer-events:none;z-index:4;overflow:hidden"></div>
         <div id="tv_chart_wrap" style="position:relative;height:365px;width:100%;background:#050608"></div>
       </div>
 
@@ -2681,6 +2683,8 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="s-kv"><span>Phá cấu trúc gần nhất</span><b id="smcBos">—</b></div>
         <div class="s-kv"><span>Đỉnh swing (60 nến)</span><b id="smcHi">—</b></div>
         <div class="s-kv"><span>Đáy swing (60 nến)</span><b id="smcLo">—</b></div>
+        <div class="s-kv"><span>Kháng cự gần nhất</span><b id="smcRes" style="color:#facc15">—</b></div>
+        <div class="s-kv"><span>Hỗ trợ gần nhất</span><b id="smcSup" style="color:#4ade80">—</b></div>
       </div>
     </div>
   </div>
@@ -2708,7 +2712,11 @@ let curFilter = 'ALL';
 let curTF = '3';
 let curSource = 'mt5';
 let showInd = true;
+let showSR = true;
 let cachedData = null;
+let h1BarsCache = [];
+let lwSrLines = [];
+let curSrLevels = [];
 let lwChart = null;
 let lwDiChart = null;
 let lwRsiChart = null;
@@ -2733,7 +2741,83 @@ function destroyLW(){
   if(lwDiChart){ try{ lwDiChart.remove(); }catch(e){} }
   if(lwRsiChart){ try{ lwRsiChart.remove(); }catch(e){} }
   lwChart = lwDiChart = lwRsiChart = lwCandle = lwVol = lwEmaF = lwEmaS = lwDiSer = lwRsiSer = null;
-  lwLines = []; lwFittedKey = '';
+  lwLines = []; lwSrLines = []; curSrLevels = []; lwFittedKey = '';
+  const sl = document.getElementById('srLabelsLayer'); if(sl) sl.innerHTML = '';
+}
+function toggleSR(){
+  showSR = !showSR;
+  const b = document.getElementById('srToggleBtn');
+  if(b){ b.classList.toggle('on', showSR); b.textContent = showSR ? '✓ S/R Pivot' : '☐ S/R Pivot'; }
+  if(curSource === 'mt5'){
+    updatePriceLines();
+    renderSRLeftLabels();
+  }
+}
+function computeSRLevels(curBars){
+  const src = (h1BarsCache && h1BarsCache.length >= 24) ? h1BarsCache : curBars;
+  if(!src || src.length < 16) return [];
+  const win = src.length >= 48 ? src.slice(-48, -24) : src.slice(0, Math.max(12, src.length - 6));
+  const H = Math.max(...win.map(b => Number(b.high)));
+  const L = Math.min(...win.map(b => Number(b.low)));
+  const C = Number(win[win.length - 1].close);
+  const P = (H + L + C) / 3.0;
+  const R = Math.max(H - L, 1.0);
+  const R1 = 2 * P - L;
+  const S1 = 2 * P - H;
+  const R2 = P + R;
+  const S2 = P - R;
+  const R3 = H + 2 * (P - L);
+  const S3 = L - 2 * (H - P);
+  const maLen = Math.min(30, src.length);
+  const ma30 = src.slice(-maLen).reduce((a, b) => a + Number(b.close), 0) / maLen;
+  const lastPx = Number((curBars[curBars.length - 1] || src[src.length - 1]).close);
+  const out = [
+    { key:'R3', label:'R3', price:R3, color:'#d97706', text:'#09090b', style:2 },
+    { key:'PDH', label:'PDH', price:H, color:'#06b6d4', text:'#041016', style:0 },
+    { key:'R2', label:'R2', price:R2, color:'#facc15', text:'#09090b', style:2 },
+    { key:'R1', label:'R1', price:R1, color:'#84cc16', text:'#09090b', style:2 },
+    { key:'PIVOT', label:'PIVOT', price:P, color:'#e5e7eb', text:'#09090b', style:3 },
+    { key:'MA30', label:`MA30`, price:ma30, color:'#f97316', text:'#09090b', style:1 },
+    { key:'S1', label:'S1', price:S1, color:'#84cc16', text:'#09090b', style:2 },
+    { key:'PDL', label:'PDL', price:L, color:'#06b6d4', text:'#041016', style:0 },
+    { key:'S2', label:'S2', price:S2, color:'#facc15', text:'#09090b', style:2 },
+    { key:'S3', label:'S3', price:S3, color:'#d97706', text:'#09090b', style:2 },
+  ];
+  // Update sidebar nearest R / S
+  const above = out.filter(x => x.price > lastPx + 0.15).sort((a,b) => a.price - b.price);
+  const below = out.filter(x => x.price < lastPx - 0.15).sort((a,b) => b.price - a.price);
+  const re = document.getElementById('smcRes');
+  const su = document.getElementById('smcSup');
+  if(re) re.textContent = above.length ? `${above[0].label} ${above[0].price.toFixed(2)} (+${(above[0].price-lastPx).toFixed(2)})` : 'Thoáng trên';
+  if(su) su.textContent = below.length ? `${below[0].label} ${below[0].price.toFixed(2)} (-${(lastPx-below[0].price).toFixed(2)})` : 'Thoáng dưới';
+  return out;
+}
+function renderSRLeftLabels(){
+  const layer = document.getElementById('srLabelsLayer');
+  if(!layer) return;
+  if(!showSR || !lwCandle || !curSrLevels.length || curSource !== 'mt5'){ layer.innerHTML = ''; return; }
+  const h = layer.clientHeight || 340;
+  const placed = [];
+  let html = '';
+  // Draw prioritized levels (avoid pill overlap)
+  const items = curSrLevels.map(lv => ({ ...lv, y: lwCandle.priceToCoordinate(lv.price) }))
+    .filter(x => x.y !== null && x.y >= 16 && x.y <= h - 8)
+    .sort((a, b) => a.y - b.y);
+  for(const it of items){
+    if(placed.some(py => Math.abs(py - it.y) < 17)) continue;
+    placed.push(it.y);
+    html += `<div style="position:absolute;left:4px;top:${Math.round(it.y - 8)}px;background:${it.color};color:${it.text};font-size:9.5px;font-weight:800;padding:1px 5px;border-radius:3px;line-height:1.3;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.55)">${it.label} · ${it.price.toFixed(2)}</div>`;
+  }
+  layer.innerHTML = html;
+}
+async function pollH1ForSR(){
+  if(curSource !== 'mt5') return;
+  try{
+    const r = await fetch('/api/mt5/candles?tf=60');
+    if(!r.ok) return;
+    const d = await r.json();
+    if(Array.isArray(d.candles) && d.candles.length) h1BarsCache = d.candles;
+  }catch(e){}
 }
 function toggleFS(){
   const el = document.getElementById('terminalCard');
@@ -2937,23 +3021,37 @@ function updatePriceLines(){
   if(!lwCandle) return;
   for(const ln of lwLines){ try{ lwCandle.removePriceLine(ln); }catch(e){} }
   lwLines = [];
-  const latest = (cachedData && cachedData.signals && cachedData.signals.length) ? cachedData.signals[0] : null;
-  if(!latest || latest.entry == null) return;
-  const defs = [
-    {price: latest.tp3, color:'#22c55e', title:'TP3', style:2},
-    {price: latest.tp2, color:'#f5c542', title:'TP2', style:2},
-    {price: latest.tp1, color:'#38bdf8', title:'TP1', style:2},
-    {price: latest.entry, color:'#fef08a', title:'ENTRY', style:0},
-    {price: latest.sl, color:'#ef4444', title:'SL', style:2},
-  ];
-  for(const d of defs){
-    if(d.price == null) continue;
-    lwLines.push(lwCandle.createPriceLine({
-      price: Number(d.price), color: d.color,
-      lineWidth: d.title==='ENTRY' ? 2 : 1,
-      lineStyle: d.style, axisLabelVisible: true, title: d.title
-    }));
+  for(const ln of lwSrLines){ try{ lwCandle.removePriceLine(ln); }catch(e){} }
+  lwSrLines = [];
+  // Draw S/R Pivot levels first (so ENTRY/SL/TP stand out on top)
+  if(showSR && curSrLevels.length){
+    for(const lv of curSrLevels){
+      lwSrLines.push(lwCandle.createPriceLine({
+        price: Number(lv.price), color: lv.color,
+        lineWidth: 1, lineStyle: lv.style,
+        axisLabelVisible: true, title: lv.label
+      }));
+    }
   }
+  const latest = (cachedData && cachedData.signals && cachedData.signals.length) ? cachedData.signals[0] : null;
+  if(latest && latest.entry != null){
+    const defs = [
+      {price: latest.tp3, color:'#22c55e', title:'TP3', style:2},
+      {price: latest.tp2, color:'#f5c542', title:'TP2', style:2},
+      {price: latest.tp1, color:'#38bdf8', title:'TP1', style:2},
+      {price: latest.entry, color:'#fef08a', title:'ENTRY', style:0},
+      {price: latest.sl, color:'#ef4444', title:'SL', style:2},
+    ];
+    for(const d of defs){
+      if(d.price == null) continue;
+      lwLines.push(lwCandle.createPriceLine({
+        price: Number(d.price), color: d.color,
+        lineWidth: d.title==='ENTRY' ? 2 : 1,
+        lineStyle: d.style, axisLabelVisible: true, title: d.title
+      }));
+    }
+  }
+  renderSRLeftLabels();
 }
 function ensureLWChart(){
   const box = document.getElementById('tv_chart_wrap');
@@ -3025,6 +3123,7 @@ function ensureLWChart(){
       syncingRange = true;
       for(const t of targets){ if(t) try{ t.timeScale().setVisibleLogicalRange(r); }catch(e){} }
       syncingRange = false;
+      renderSRLeftLabels();
     });
   };
   syncFrom(lwChart, [lwDiChart, lwRsiChart]);
@@ -3097,6 +3196,7 @@ async function pollMt5Candles(){
       }
     }
     updateSideAnalytics(bars, d, vnOffset);
+    curSrLevels = computeSRLevels(bars);
     updatePriceLines();
     if(lwFittedKey !== (d.symbol + ':' + curTF) || cData.length < 40){
       const vis = Math.min(cData.length, 130);
@@ -3124,10 +3224,11 @@ function mountChart(tf){
       return;
     }
     ensureLWChart();
+    pollH1ForSR();
     pollMt5Candles();
     pollMtf();
     mt5Timer = setInterval(pollMt5Candles, 2000);
-    mtfTimer = setInterval(pollMtf, 5000);
+    mtfTimer = setInterval(()=>{ pollMtf(); pollH1ForSR(); }, 6000);
     return;
   }
   destroyLW();
