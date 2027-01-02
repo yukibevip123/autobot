@@ -2211,7 +2211,7 @@ _MT5_FEED: dict = {
     "candles": {},
 }
 _MT5_PG_SAVE_TS = 0.0
-_MT5_ALLOWED_TFS = ("2", "3", "5", "6", "15", "60")
+_MT5_ALLOWED_TFS = ("1", "2", "3", "5", "6", "15", "60")
 
 
 class MT5CandlesPayload(BaseModel):
@@ -2742,6 +2742,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="hk-tools">
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           <div class="seg" id="tfBtns">
+            <button class="btn" data-tf="1" onclick="setTF('1')">M1</button>
             <button class="btn" data-tf="2" onclick="setTF('2')">M2</button>
             <button class="btn active" data-tf="3" onclick="setTF('3')">M3</button>
             <button class="btn" data-tf="5" onclick="setTF('5')">M5</button>
@@ -2825,11 +2826,20 @@ DASHBOARD_HTML = """<!doctype html>
   <div id="activePlan" style="margin-bottom:12px"></div>
 
   <div class="filters">
-    <div class="seg" id="filterBtns">
-      <button class="btn active" data-f="ALL" onclick="setFilter('ALL')">Tất cả</button>
-      <button class="btn" data-f="VÀO LỆNH" onclick="setFilter('VÀO LỆNH')">🟢 VÀO LỆNH</button>
-      <button class="btn" data-f="CÂN NHẮC" onclick="setFilter('CÂN NHẮC')">🟡 CÂN NHẮC</button>
-      <button class="btn" data-f="BỎ QUA" onclick="setFilter('BỎ QUA')">🔴 BỎ QUA</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <div class="seg" id="filterBtns">
+        <button class="btn active" data-f="ALL" onclick="setFilter('ALL')">Tất cả</button>
+        <button class="btn" data-f="VÀO LỆNH" onclick="setFilter('VÀO LỆNH')">🟢 VÀO LỆNH</button>
+        <button class="btn" data-f="CÂN NHẮC" onclick="setFilter('CÂN NHẮC')">🟡 CÂN NHẮC</button>
+        <button class="btn" data-f="BỎ QUA" onclick="setFilter('BỎ QUA')">🔴 BỎ QUA</button>
+      </div>
+      <div class="seg" id="tfFilterBtns" title="Chọn 1 hoặc nhiều khung để lọc danh sách (tổng KPI vẫn tính cả 4 khung)">
+        <button class="btn active" data-stf="ALL" onclick="toggleSigTF('ALL')">4 khung</button>
+        <button class="btn" data-stf="1" onclick="toggleSigTF('1')">M1</button>
+        <button class="btn" data-stf="2" onclick="toggleSigTF('2')">M2</button>
+        <button class="btn" data-stf="3" onclick="toggleSigTF('3')">M3</button>
+        <button class="btn" data-stf="6" onclick="toggleSigTF('6')">M6</button>
+      </div>
     </div>
     <div class="sub" id="lastSync">Tự cập nhật mỗi 15s</div>
   </div>
@@ -2841,6 +2851,7 @@ DASHBOARD_HTML = """<!doctype html>
 <script src="https://s3.tradingview.com/tv.js"></script>
 <script>
 let curFilter = 'ALL';
+let selectedTFs = new Set(); // rỗng = hiển thị cả 4 khung (M1/M2/M3/M6); KPI luôn tính tổng đủ 4 khung
 let curTF = '3';
 let curSource = 'mt5';
 let showInd = true;
@@ -3399,6 +3410,20 @@ function setFilter(f){
   document.querySelectorAll('#filterBtns .btn').forEach(b=>b.classList.toggle('active', b.dataset.f===f));
   render();
 }
+function toggleSigTF(tf){
+  if(tf === 'ALL'){
+    selectedTFs.clear();
+  } else {
+    if(selectedTFs.has(tf)) selectedTFs.delete(tf);
+    else selectedTFs.add(tf);
+  }
+  const showAll = selectedTFs.size === 0;
+  document.querySelectorAll('#tfFilterBtns .btn').forEach(b=>{
+    const v = b.dataset.stf;
+    b.classList.toggle('active', v === 'ALL' ? showAll : selectedTFs.has(v));
+  });
+  render();
+}
 async function logout(){
   await fetch('/api/auth/logout',{method:'POST'});
   location.reload();
@@ -3504,7 +3529,7 @@ function render(){
   }
   const pctML = Math.min(100, Math.round(st.outcomes * 100 / 40));
   document.getElementById('kpis').innerHTML = `
-    <div class="kpi" style="--accent:var(--blue)"><div class="lbl">Tổng tín hiệu</div><div class="val">${st.total}</div><div class="hint">Tất cả khung giờ</div></div>
+    <div class="kpi" style="--accent:var(--blue)"><div class="lbl">Tổng tín hiệu</div><div class="val">${st.total}</div><div class="hint">Tính đủ 4 khung (M1/M2/M3/M6)</div></div>
     <div class="kpi" style="--accent:var(--green)"><div class="lbl">VÀO LỆNH</div><div class="val" style="color:var(--green)">${st.enter}</div><div class="hint">Điểm ≥ 74%</div></div>
     <div class="kpi" style="--accent:var(--amber)"><div class="lbl">CÂN NHẮC</div><div class="val" style="color:var(--amber)">${st.watch}</div><div class="hint">68% – 73.9%</div></div>
     <div class="kpi" style="--accent:var(--red)"><div class="lbl">BỎ QUA</div><div class="val" style="color:var(--red)">${st.skip}</div><div class="hint">Điểm &lt; 68%</div></div>
@@ -3512,7 +3537,17 @@ function render(){
     <div class="kpi" style="--accent:var(--violet)"><div class="lbl">Tiến độ ML</div><div class="val">${st.outcomes}<span style="font-size:15px;color:var(--muted)">/40</span></div><div class="bar"><div style="width:${pctML}%"></div></div></div>
   `;
   if(curSource === 'mt5') updatePriceLines();
-  const items = cachedData.signals.filter(s => curFilter==='ALL' || s.decision===curFilter);
+  const normTF = v => String(v ?? '').trim().replace(/^M/i, '');
+  const items = cachedData.signals.filter(s => {
+    const okDec = (curFilter === 'ALL' || s.decision === curFilter);
+    const okTF = (selectedTFs.size === 0 || selectedTFs.has(normTF(s.timeframe)));
+    return okDec && okTF;
+  });
+  const ls = document.getElementById('lastSync');
+  if(ls && cachedData.signals){
+    const tfTxt = selectedTFs.size === 0 ? '4 khung' : [...selectedTFs].sort((a,b)=>Number(a)-Number(b)).map(x=>'M'+x).join(' + ');
+    ls.textContent = `Hiện ${items.length}/${cachedData.signals.length} kèo (${tfTxt}) · Cập nhật ${new Date().toLocaleTimeString('vi-VN')}`;
+  }
   const el = document.getElementById('list');
   const ap = document.getElementById('activePlan');
   const latest = (cachedData.signals && cachedData.signals.length) ? cachedData.signals[0] : null;
@@ -3554,7 +3589,7 @@ function render(){
     }
   }
   if(!items.length){
-    el.innerHTML = `<div class="empty"><span class="ic">📡</span><b style="color:var(--txt);display:block;margin-bottom:4px">Đang chờ tín hiệu từ TradingView</b><span class="sub">Khi có kèo khớp bộ lọc trên M2 / M3 / M5 / M6, 3-Agent AI sẽ tự phân tích và hiển thị tại đây.</span></div>`;
+    el.innerHTML = `<div class="empty"><span class="ic">📡</span><b style="color:var(--txt);display:block;margin-bottom:4px">Không có tín hiệu khớp bộ lọc hiện tại</b><span class="sub">Khi có kèo khớp bộ lọc trên M1 / M2 / M3 / M6, 3-Agent AI sẽ tự phân tích và hiển thị tại đây.</span></div>`;
     return;
   }
   el.innerHTML = items.map(s => {
